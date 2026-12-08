@@ -1,16 +1,6 @@
 #!/bin/bash
 # Quarry CLI executable launcher
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-export PATH="$HOME/.local/bin:$PATH"
-
-if ! command -v terra &> /dev/null; then
-    echo "Error: Terra binary not found in PATH (~/.local/bin/terra)."
-    exit 1
-fi
-
-cd "$SCRIPT_DIR"
-
 if [ "$1" == "--version" ] || [ "$1" == "-v" ]; then
     echo "Quarry Columnar OLAP Engine & Vector Database v1.0.0 (Terra LLVM JIT)"
     exit 0
@@ -28,6 +18,16 @@ if [ "$1" == "--help" ] || [ "$1" == "-h" ]; then
     echo "  quarry               Start interactive SQL REPL console"
     exit 0
 fi
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export PATH="$HOME/.local/bin:$PATH"
+
+if ! command -v terra &> /dev/null; then
+    echo "Error: Terra binary not found in PATH (~/.local/bin/terra)."
+    exit 1
+fi
+
+cd "$SCRIPT_DIR"
 
 if [ "$1" == "-c" ] || [ "$1" == "--command" ]; then
     QUERY="$2"
