@@ -41,14 +41,9 @@ profile: lib ## Run fine-grained query pipeline stage profiler
 	@echo "--> Running query pipeline profiler..."
 	$(TERRA) scripts/profile_query.t
 
-clean: ## Clean build artifacts, temporary test files, and logs
-	@echo "--> Cleaning build artifacts and caches..."
-	@rm -rf tests/test_c_api_bin
-	@rm -rf data/sample/*.csv
-	@rm -rf tmp/ *.tmp *.log
-	@find . -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
-	@find . -type d -name ".pytest_cache" -exec rm -rf {} + 2>/dev/null || true
-	@echo "Clean completed."
+clean: ## Remove compiled Quarry libraries and the C test executable
+	@rm -f tests/test_c_api_bin lib/libquarry.dylib lib/libquarry.so
+	@echo "Clean completed. Datasets and local work files were preserved."
 
 help: ## Show this help message
 	@echo "Quarry Engine Build & Test System"
