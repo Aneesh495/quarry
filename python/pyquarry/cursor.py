@@ -17,6 +17,8 @@ class Cursor:
 
     def execute(self, sql: str, params: Optional[Tuple[Any, ...]] = None) -> "Cursor":
         """Executes a SQL statement, managing statement lifecycle and column metadata."""
+        if params:
+            raise NotImplementedError("Quarry SQL parameter binding is not supported")
         if self._stmt:
             self._bindings.lib.quarry_finalize(self._stmt)
             self._stmt = None
@@ -44,8 +46,11 @@ class Cursor:
         return self
 
     def executemany(self, sql: str, seq_of_params: List[Tuple[Any, ...]]) -> "Cursor":
-        """Executes a SQL operation repeatedly against parameter sequences."""
-        for params in seq_of_params:
+        """Repeat an unparameterized statement; reject unsupported batch bindings."""
+        batch = tuple(seq_of_params)
+        if any(batch):
+            raise NotImplementedError("Quarry SQL parameter binding is not supported")
+        for params in batch:
             self.execute(sql, params)
         return self
 
