@@ -22,6 +22,8 @@ class Cursor:
         if self._stmt:
             self._bindings.lib.quarry_finalize(self._stmt)
             self._stmt = None
+        self.description = None
+        self.rowcount = -1
 
         sql_bytes = sql.encode("utf-8")
         stripped = sql.strip().upper()
