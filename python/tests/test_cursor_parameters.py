@@ -21,6 +21,19 @@ class CursorParameterTest(unittest.TestCase):
             self.cursor.executemany("INSERT INTO items VALUES (1)", [(), (2,)])
         self.bindings.lib.quarry_exec.assert_not_called()
 
+    def test_failed_execution_retires_previous_result_metadata(self):
+        self.bindings.lib.quarry_prepare.return_value = 99
+        self.bindings.lib.quarry_column_count.return_value = 1
+        self.cursor.execute("SELECT 1")
+        self.assertIsNotNone(self.cursor.description)
+        self.bindings.lib.quarry_prepare.return_value = None
+        with self.assertRaisesRegex(RuntimeError, "preparation failed"):
+            self.cursor.execute("SELECT invalid")
+        self.assertIsNone(self.cursor.description)
+        self.assertEqual(self.cursor.rowcount, -1)
+        self.assertIsNone(self.cursor.fetchone())
+        self.bindings.lib.quarry_finalize.assert_called_once_with(99)
+
     def test_empty_parameters_still_run_the_statement(self):
         self.cursor.execute("INSERT INTO items VALUES (1)", ())
         self.bindings.lib.quarry_exec.assert_called_once_with(
