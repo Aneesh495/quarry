@@ -34,7 +34,7 @@ class DataFrame:
         """Converts query results into a Polars DataFrame if polars is installed."""
         try:
             import polars as pl
-            return pl.DataFrame(self._data, schema=self._columns)
+            return pl.DataFrame(self._data, schema=self._columns, orient="row")
         except ImportError:
             raise ImportError("Polars is not installed. Run 'pip install polars'.")
 
