@@ -34,6 +34,21 @@ class CursorParameterTest(unittest.TestCase):
         self.assertIsNone(self.cursor.fetchone())
         self.bindings.lib.quarry_finalize.assert_called_once_with(99)
 
+    def test_closed_cursor_cannot_dispatch_or_read_even_without_an_active_query(self):
+        self.cursor.close()
+        self.cursor.close()
+        for call in (
+            lambda: self.cursor.execute("SELECT id FROM items"),
+            lambda: self.cursor.executemany("SELECT id FROM items", []),
+            self.cursor.fetchone,
+            lambda: self.cursor.fetchmany(0),
+            self.cursor.fetchall,
+        ):
+            with self.subTest(call=call), self.assertRaisesRegex(RuntimeError, "cursor is closed"):
+                call()
+        self.bindings.lib.quarry_prepare.assert_not_called()
+        self.bindings.lib.quarry_step.assert_not_called()
+
     def test_empty_parameters_still_run_the_statement(self):
         self.cursor.execute("INSERT INTO items VALUES (1)", ())
         self.bindings.lib.quarry_exec.assert_called_once_with(
