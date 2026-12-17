@@ -11,12 +11,18 @@ class Cursor:
         self._db = db_handle
         self._bindings = bindings
         self._stmt = None
+        self._closed = False
         self.description = None
         self.rowcount = -1
         self.arraysize = 100
 
+    def _ensure_open(self) -> None:
+        if self._closed:
+            raise RuntimeError("Quarry cursor is closed")
+
     def execute(self, sql: str, params: Optional[Tuple[Any, ...]] = None) -> "Cursor":
         """Executes a SQL statement, managing statement lifecycle and column metadata."""
+        self._ensure_open()
         if params:
             raise NotImplementedError("Quarry SQL parameter binding is not supported")
         if self._stmt:
@@ -49,6 +55,7 @@ class Cursor:
 
     def executemany(self, sql: str, seq_of_params: List[Tuple[Any, ...]]) -> "Cursor":
         """Repeat an unparameterized statement; reject unsupported batch bindings."""
+        self._ensure_open()
         batch = tuple(seq_of_params)
         if any(batch):
             raise NotImplementedError("Quarry SQL parameter binding is not supported")
@@ -58,6 +65,7 @@ class Cursor:
 
     def fetchone(self) -> Optional[Tuple[Any, ...]]:
         """Fetches the next row of a query result set, returning a single tuple or None."""
+        self._ensure_open()
         if not self._stmt or not self.description:
             return None
 
@@ -79,6 +87,7 @@ class Cursor:
 
     def fetchmany(self, size: Optional[int] = None) -> List[Tuple[Any, ...]]:
         """Fetches the next set of rows of a query result, returning a list of tuples."""
+        self._ensure_open()
         if size is None:
             size = self.arraysize
 
@@ -92,6 +101,7 @@ class Cursor:
 
     def fetchall(self) -> List[Tuple[Any, ...]]:
         """Fetches all remaining rows of a query result set."""
+        self._ensure_open()
         rows = []
         while True:
             row = self.fetchone()
@@ -102,6 +112,9 @@ class Cursor:
 
     def close(self):
         """Closes the cursor and releases prepared statement resources."""
+        self._closed = True
+        self.description = None
+        self.rowcount = -1
         if self._stmt:
             self._bindings.lib.quarry_finalize(self._stmt)
             self._stmt = None
