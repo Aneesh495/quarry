@@ -56,5 +56,30 @@ class CursorParameterTest(unittest.TestCase):
         )
 
 
+class DictionaryRecordsTest(unittest.TestCase):
+    def test_duplicate_result_labels_are_not_silently_overwritten(self):
+        from pyquarry.dataframe import DataFrame, to_dict_records
+
+        cursor = Mock()
+        cursor.description = [("id",), ("id",)]
+        cursor.fetchall.return_value = [(10, 20)]
+        with self.assertRaisesRegex(ValueError, "duplicate column names"):
+            DataFrame([(10, 20)], ["id", "id"]).to_dict()
+        with self.assertRaisesRegex(ValueError, "duplicate column names"):
+            to_dict_records(cursor)
+        cursor.fetchall.assert_not_called()
+
+    def test_aliased_result_labels_preserve_both_values(self):
+        from pyquarry.dataframe import DataFrame, to_dict_records
+
+        columns = ["left_id", "right_id"]
+        cursor = Mock()
+        cursor.description = [(name,) for name in columns]
+        cursor.fetchall.return_value = [(10, 20)]
+        expected = [{"left_id": 10, "right_id": 20}]
+        self.assertEqual(DataFrame([(10, 20)], columns).to_dict(), expected)
+        self.assertEqual(to_dict_records(cursor), expected)
+
+
 if __name__ == "__main__":
     unittest.main()
