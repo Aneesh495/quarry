@@ -21,6 +21,27 @@ class CursorParameterTest(unittest.TestCase):
             self.cursor.executemany("INSERT INTO items VALUES (1)", [(), (2,)])
         self.bindings.lib.quarry_exec.assert_not_called()
 
+    def test_executemany_validates_reused_parameter_rows_as_yielded(self):
+        def rows():
+            row = [2]
+            yield row
+            row.clear()
+            yield row
+
+        with self.assertRaisesRegex(NotImplementedError, "parameter binding"):
+            self.cursor.executemany("INSERT INTO items VALUES (1)", rows())
+        self.bindings.lib.quarry_exec.assert_not_called()
+
+    def test_executemany_drains_unparameterized_generator_before_dispatch(self):
+        def rows():
+            yield ()
+            self.bindings.lib.quarry_exec.assert_not_called()
+            yield ()
+
+        result = self.cursor.executemany("INSERT INTO items VALUES (1)", rows())
+        self.assertIs(result, self.cursor)
+        self.assertEqual(self.bindings.lib.quarry_exec.call_count, 2)
+
     def test_failed_execution_retires_previous_result_metadata(self):
         self.bindings.lib.quarry_prepare.return_value = 99
         self.bindings.lib.quarry_column_count.return_value = 1
