@@ -4,7 +4,7 @@ PEP 249 (Python Database API Specification v2.0) compliant cursor for Quarry.
 Provides result iteration, batch fetching, and query execution metadata.
 """
 
-from typing import List, Tuple, Any, Optional
+from typing import Iterable, List, Tuple, Any, Optional
 
 class Cursor:
     def __init__(self, db_handle: int, bindings: Any):
@@ -53,14 +53,17 @@ class Cursor:
         self.rowcount = -1
         return self
 
-    def executemany(self, sql: str, seq_of_params: List[Tuple[Any, ...]]) -> "Cursor":
+    def executemany(self, sql: str, seq_of_params: Iterable[Tuple[Any, ...]]) -> "Cursor":
         """Repeat an unparameterized statement; reject unsupported batch bindings."""
         self._ensure_open()
-        batch = tuple(seq_of_params)
-        if any(batch):
-            raise NotImplementedError("Quarry SQL parameter binding is not supported")
-        for params in batch:
-            self.execute(sql, params)
+        # Validate rows as yielded: generators may reuse a mutable row.
+        count = 0
+        for params in seq_of_params:
+            if params:
+                raise NotImplementedError("Quarry SQL parameter binding is not supported")
+            count += 1
+        for _ in range(count):
+            self.execute(sql)
         return self
 
     def fetchone(self) -> Optional[Tuple[Any, ...]]:
