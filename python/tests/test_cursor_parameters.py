@@ -90,6 +90,20 @@ class DictionaryRecordsTest(unittest.TestCase):
             to_dict_records(cursor)
         cursor.fetchall.assert_not_called()
 
+    def test_record_conversion_rejects_inconsistent_row_width(self):
+        from pyquarry.dataframe import DataFrame, to_dict_records
+
+        columns = ["id", "value"]
+        for row in ((10,), (10, 20, 30)):
+            cursor = Mock()
+            cursor.description = [(name,) for name in columns]
+            cursor.fetchall.return_value = [(1, 2), row]
+            with self.subTest(row=row):
+                with self.assertRaisesRegex(ValueError, r"row 2 has .* expected 2"):
+                    DataFrame([(1, 2), row], columns).to_dict()
+                with self.assertRaisesRegex(ValueError, r"row 2 has .* expected 2"):
+                    to_dict_records(cursor)
+
     def test_aliased_result_labels_preserve_both_values(self):
         from pyquarry.dataframe import DataFrame, to_dict_records
 
