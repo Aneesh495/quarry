@@ -22,7 +22,7 @@ class DataFrame:
     def to_dict(self) -> List[Dict[str, Any]]:
         """Return name-keyed rows; use unique aliases for repeated column names."""
         _require_unique_columns(self._columns)
-        return [dict(zip(self._columns, row)) for row in self._data]
+        return _rows_to_records(self._columns, self._data)
 
     def to_pandas(self):
         """Converts query results into a Pandas DataFrame if pandas is installed."""
@@ -72,8 +72,17 @@ def _require_unique_columns(columns: List[str]) -> None:
         raise ValueError("Cannot convert duplicate column names to records; use unique SQL aliases")
 
 
+def _rows_to_records(columns: List[str], rows: List[Tuple[Any, ...]]) -> List[Dict[str, Any]]:
+    records = []
+    for index, row in enumerate(rows, 1):
+        if len(row) != len(columns):
+            raise ValueError(f"Result row {index} has {len(row)} values; expected {len(columns)}")
+        records.append(dict(zip(columns, row)))
+    return records
+
+
 def to_dict_records(cursor) -> List[Dict[str, Any]]:
     """Return name-keyed rows without consuming a result with ambiguous labels."""
     col_names = [d[0] for d in cursor.description]
     _require_unique_columns(col_names)
-    return [dict(zip(col_names, row)) for row in cursor.fetchall()]
+    return _rows_to_records(col_names, cursor.fetchall())
