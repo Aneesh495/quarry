@@ -4,6 +4,14 @@ from typing import List, Tuple, Any, Optional
 from pyquarry.cursor import Cursor
 
 def _find_libquarry() -> str:
+    configured = os.environ.get("PYQUARRY_LIBRARY")
+    if configured is not None:
+        if not os.path.isabs(configured):
+            raise RuntimeError("PYQUARRY_LIBRARY must be an absolute path to libquarry")
+        if not os.path.isfile(configured):
+            raise RuntimeError(f"PYQUARRY_LIBRARY is not a file: {configured}")
+        return configured
+
     # Look in ../../lib relative to this file
     base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     dylib_path = os.path.join(base_dir, "lib", "libquarry.dylib")
@@ -12,7 +20,7 @@ def _find_libquarry() -> str:
         return dylib_path
     if os.path.exists(so_path):
         return so_path
-    raise RuntimeError(f"Could not locate libquarry shared library in {os.path.join(base_dir, 'lib')}")
+    raise RuntimeError(f"Could not locate libquarry shared library in {os.path.join(base_dir, 'lib')}; set PYQUARRY_LIBRARY to the absolute path of the built library")
 
 class _QuarryBindings:
     def __init__(self):
