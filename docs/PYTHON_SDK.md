@@ -10,6 +10,19 @@ cd python
 pip install .
 ```
 
+The wheel does not bundle the Quarry engine. Build the native library with
+`make lib` from a Quarry checkout. To use the installed wheel from elsewhere,
+set `PYQUARRY_LIBRARY` to the absolute path to the built shared library before
+your first connection. For example, from the repository root:
+
+```bash
+export PYQUARRY_LIBRARY="$PWD/lib/libquarry.dylib"  # Or libquarry.so, if built with that name
+```
+
+Leave the variable unset to use the checkout-relative library discovery. A
+configured path that is missing or relative fails instead of falling back to a
+different library.
+
 To install optional DataFrame and Apache Arrow dependencies:
 ```bash
 pip install .[all]
