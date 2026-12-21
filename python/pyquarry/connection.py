@@ -93,7 +93,12 @@ class Connection:
         if not self._db:
             raise RuntimeError("Failed to open Quarry database instance")
 
+    def _ensure_open(self) -> None:
+        if not self._db:
+            raise RuntimeError("Quarry connection is closed")
+
     def cursor(self) -> Cursor:
+        self._ensure_open()
         return Cursor(self._db, self._bindings)
 
     def execute(self, sql: str) -> Cursor:
@@ -101,6 +106,7 @@ class Connection:
         return cur.execute(sql)
 
     def vector_search(self, table: str, col_idx: int, query_vec: List[float], k: int) -> List[Tuple[int, float]]:
+        self._ensure_open()
         dim = len(query_vec)
         q_arr = (ctypes.c_float * dim)(*query_vec)
         out_ids = (ctypes.c_uint32 * k)()
