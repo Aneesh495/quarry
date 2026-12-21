@@ -44,9 +44,12 @@ class DataFrame:
         """Converts query results into a PyArrow Table if pyarrow is installed."""
         try:
             import pyarrow as pa
+            columns = [[] for _ in self._columns]
+            for row in _checked_rows(self._columns, self._data):
+                for column, value in zip(columns, row):
+                    column.append(value)
             return pa.Table.from_arrays(
-                [pa.array([row[i] for row in self._data]) for i in range(len(self._columns))],
-                names=self._columns
+                [pa.array(column) for column in columns], names=self._columns
             )
         except ImportError:
             raise ImportError("PyArrow is not installed. Run 'pip install pyarrow'.")
@@ -72,13 +75,15 @@ def _require_unique_columns(columns: List[str]) -> None:
         raise ValueError("Cannot convert duplicate column names to records; use unique SQL aliases")
 
 
-def _rows_to_records(columns: List[str], rows: List[Tuple[Any, ...]]) -> List[Dict[str, Any]]:
-    records = []
+def _checked_rows(columns: List[str], rows: List[Tuple[Any, ...]]):
     for index, row in enumerate(rows, 1):
         if len(row) != len(columns):
             raise ValueError(f"Result row {index} has {len(row)} values; expected {len(columns)}")
-        records.append(dict(zip(columns, row)))
-    return records
+        yield row
+
+
+def _rows_to_records(columns: List[str], rows: List[Tuple[Any, ...]]) -> List[Dict[str, Any]]:
+    return [dict(zip(columns, row)) for row in _checked_rows(columns, rows)]
 
 
 def to_dict_records(cursor) -> List[Dict[str, Any]]:
