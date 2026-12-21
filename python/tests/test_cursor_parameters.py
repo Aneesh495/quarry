@@ -4,7 +4,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from pyquarry import Cursor
+from pyquarry import Connection, Cursor
 from pyquarry.dataframe import DataFrame
 
 
@@ -78,6 +78,27 @@ class CursorParameterTest(unittest.TestCase):
         self.bindings.lib.quarry_exec.assert_called_once_with(
             1, b"INSERT INTO items VALUES (1)"
         )
+
+
+class ClosedConnectionTest(unittest.TestCase):
+    def test_closed_connection_never_creates_a_cursor_or_queries_native_code(self):
+        bindings = Mock()
+        bindings.lib.quarry_open.return_value = 42
+        with patch("pyquarry.connection._get_bindings", return_value=bindings):
+            connection = Connection()
+        self.assertIsInstance(connection.cursor(), Cursor)
+        connection.close()
+        connection.close()
+        for operation in (
+            connection.cursor,
+            lambda: connection.execute("SELECT id FROM items"),
+            lambda: connection.vector_search("items", 0, [1.0], 1),
+        ):
+            with self.subTest(operation=operation), self.assertRaisesRegex(RuntimeError, "connection is closed"):
+                operation()
+        bindings.lib.quarry_close.assert_called_once_with(42)
+        bindings.lib.quarry_prepare.assert_not_called()
+        bindings.lib.quarry_vector_knn.assert_not_called()
 
 
 class DictionaryRecordsTest(unittest.TestCase):
