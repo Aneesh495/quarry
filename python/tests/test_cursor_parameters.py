@@ -160,6 +160,31 @@ class ArrowConversionTest(unittest.TestCase):
         arrow.Table.from_arrays.assert_called_once_with([[10, 20], [None, 30]], names=["id", "value"])
         self.assertIs(result, arrow.Table.from_arrays.return_value)
 
+# Deliberately use a fake library; this checks ownership and ordering without
+# calling the native library after its database has been closed.
+class ConnectionCursorOwnershipTest(unittest.TestCase):
+    def test_connection_closes_outstanding_statements_before_database(self):
+        bindings = Mock()
+        bindings.lib.quarry_open.return_value = 42
+        bindings.lib.quarry_prepare.side_effect = [11, 12]
+        bindings.lib.quarry_column_count.return_value = 1
+        with patch("pyquarry.connection._get_bindings", return_value=bindings):
+            connection = Connection()
+        first = connection.execute("SELECT 1")
+        second = connection.execute("SELECT 2")
+        first.close()
+        connection.close()
+        connection.close()
+        second.close()
+        self.assertEqual(bindings.lib.quarry_finalize.call_count, 2)
+        names = [c[0] for c in bindings.lib.method_calls]
+        self.assertLess(max(i for i, name in enumerate(names) if name == "quarry_finalize"),
+                        names.index("quarry_close"))
+        for operation in (second.fetchone, lambda: second.execute("SELECT 3")):
+            with self.assertRaisesRegex(RuntimeError, "cursor is closed"):
+                operation()
+        bindings.lib.quarry_step.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
