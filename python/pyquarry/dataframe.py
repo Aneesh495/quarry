@@ -28,7 +28,7 @@ class DataFrame:
         """Converts query results into a Pandas DataFrame if pandas is installed."""
         try:
             import pandas as pd
-            return pd.DataFrame(self._data, columns=self._columns)
+            return pd.DataFrame(list(_checked_rows(self._columns, self._data)), columns=self._columns)
         except ImportError:
             raise ImportError("Pandas is not installed. Run 'pip install pandas'.")
 
@@ -36,7 +36,7 @@ class DataFrame:
         """Converts query results into a Polars DataFrame if polars is installed."""
         try:
             import polars as pl
-            return pl.DataFrame(self._data, schema=self._columns, orient="row")
+            return pl.DataFrame(list(_checked_rows(self._columns, self._data)), schema=self._columns, orient="row")
         except ImportError:
             raise ImportError("Polars is not installed. Run 'pip install polars'.")
 
