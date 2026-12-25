@@ -106,7 +106,12 @@ class Connection:
 
     def execute(self, sql: str) -> Cursor:
         cur = self.cursor()
-        return cur.execute(sql)
+        try:
+            return cur.execute(sql)
+        except BaseException:
+            # The convenience API never returns this cursor on failure.
+            cur.close()
+            raise
 
     def vector_search(self, table: str, col_idx: int, query_vec: List[float], k: int) -> List[Tuple[int, float]]:
         self._ensure_open()

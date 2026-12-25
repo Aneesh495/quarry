@@ -163,6 +163,25 @@ class ArrowConversionTest(unittest.TestCase):
 # Deliberately use a fake library; this checks ownership and ordering without
 # calling the native library after its database has been closed.
 class ConnectionCursorOwnershipTest(unittest.TestCase):
+    def test_failed_convenience_execute_retires_unreturned_cursor(self):
+        bindings = Mock()
+        bindings.lib.quarry_open.return_value = 42
+        bindings.lib.quarry_prepare.return_value = None
+        with patch("pyquarry.connection._get_bindings", return_value=bindings):
+            connection = Connection()
+        for _ in range(10):
+            with self.assertRaisesRegex(RuntimeError, "preparation failed"):
+                connection.execute("SELECT invalid")
+        self.assertEqual(len(connection._cursors), 0)
+        bindings.lib.quarry_prepare.return_value = 51
+        bindings.lib.quarry_column_count.side_effect = RuntimeError("metadata failure")
+        with self.assertRaisesRegex(RuntimeError, "metadata failure"):
+            connection.execute("SELECT 1")
+        self.assertEqual(len(connection._cursors), 0)
+        bindings.lib.quarry_finalize.assert_called_once_with(51)
+        connection.close()
+        bindings.lib.quarry_close.assert_called_once_with(42)
+
     def test_connection_closes_outstanding_statements_before_database(self):
         bindings = Mock()
         bindings.lib.quarry_open.return_value = 42
