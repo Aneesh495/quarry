@@ -92,6 +92,7 @@ class Connection:
         self._db = self._bindings.lib.quarry_open(db_path.encode("utf-8"))
         if not self._db:
             raise RuntimeError("Failed to open Quarry database instance")
+        self._cursors = set()
 
     def _ensure_open(self) -> None:
         if not self._db:
@@ -99,7 +100,9 @@ class Connection:
 
     def cursor(self) -> Cursor:
         self._ensure_open()
-        return Cursor(self._db, self._bindings)
+        cursor = Cursor(self._db, self._bindings, on_close=self._cursors.discard)
+        self._cursors.add(cursor)
+        return cursor
 
     def execute(self, sql: str) -> Cursor:
         cur = self.cursor()
@@ -126,6 +129,9 @@ class Connection:
 
     def close(self):
         if self._db:
+            # Statements belong to this connection and must retire first.
+            for cursor in tuple(self._cursors):
+                cursor.close()
             self._bindings.lib.quarry_close(self._db)
             self._db = None
 

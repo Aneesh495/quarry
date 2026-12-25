@@ -7,11 +7,12 @@ Provides result iteration, batch fetching, and query execution metadata.
 from typing import Iterable, List, Tuple, Any, Optional
 
 class Cursor:
-    def __init__(self, db_handle: int, bindings: Any):
+    def __init__(self, db_handle: int, bindings: Any, on_close=None):
         self._db = db_handle
         self._bindings = bindings
         self._stmt = None
         self._closed = False
+        self._on_close = on_close
         self.description = None
         self.rowcount = -1
         self.arraysize = 100
@@ -115,12 +116,17 @@ class Cursor:
 
     def close(self):
         """Closes the cursor and releases prepared statement resources."""
+        if self._closed:
+            return
         self._closed = True
         self.description = None
         self.rowcount = -1
         if self._stmt:
             self._bindings.lib.quarry_finalize(self._stmt)
             self._stmt = None
+        if self._on_close is not None:
+            on_close, self._on_close = self._on_close, None
+            on_close(self)
 
     def __iter__(self):
         return self
