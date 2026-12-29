@@ -23,5 +23,7 @@ elseif jit.os == "Linux" then suffix = ".so"
 else error("unsupported native library platform: " .. jit.os) end
 local output = "lib/libquarry" .. suffix
 print("Compiling " .. output .. " via terralib.saveobj...")
-terralib.saveobj(output, exports)
+-- Terra's compiler does not automatically retain the math dependency on Linux.
+local linker_args = jit.os == "Linux" and {"-lm", "-pthread", "-Wl,-z,defs"} or {}
+terralib.saveobj(output, exports, linker_args)
 print(output .. " successfully generated!")
