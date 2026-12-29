@@ -103,6 +103,7 @@ ffi.C = terralib.includecstring [[
         long tv_nsec;
     };
     int clock_gettime(int clk_id, struct timespec *tp);
+    int clock_getres(int clk_id, struct timespec *tp);
     unsigned int sleep(unsigned int seconds);
     int usleep(unsigned int usec);
 

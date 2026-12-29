@@ -5,8 +5,20 @@ local C = require("src.common.c").C
 
 local timer = {}
 
--- Standard CLOCK_MONOTONIC identifier on POSIX systems
-local CLOCK_MONOTONIC = 6 -- on macOS CLOCK_MONOTONIC is 6
+-- POSIX specifies the clock name, not its numeric value. Linux clock 6 is
+-- MONOTONIC_COARSE, which quantizes short profiling intervals.
+local CLOCK_MONOTONIC
+if jit.os == "OSX" then CLOCK_MONOTONIC = 6
+elseif jit.os == "Linux" then CLOCK_MONOTONIC = 1
+else error("unsupported monotonic clock platform: " .. jit.os) end
+
+local terra clock_resolution_ns() : double
+    var resolution : C.timespec
+    if C.clock_getres(CLOCK_MONOTONIC, &resolution) ~= 0 then return -1.0 end
+    return [double](resolution.tv_sec) * 1000000000.0 + [double](resolution.tv_nsec)
+end
+
+timer.clock_resolution_ns = clock_resolution_ns
 
 struct Stopwatch {
     start_sec: int64,
