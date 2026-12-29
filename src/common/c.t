@@ -62,6 +62,7 @@ ffi.C = terralib.includecstring [[
 
     // POSIX file operations and memory mapping
     int open(const char *path, int oflag, ...);
+    int creat(const char *path, mode_t mode);
     int close(int fd);
     char *mkdtemp(char *name);
     int unlink(const char *path);
