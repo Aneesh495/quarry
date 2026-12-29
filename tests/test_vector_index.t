@@ -61,7 +61,7 @@ terra run_vector_tests() : int
     -- Public distance inputs are ordinary float pointers, not vector-aligned.
     var packed = [&float](alloc.aligned_alloc(8 * sizeof(float), alloc.CACHE_LINE))
     for i = 0, 8 do
-        packed[i] = [float]i
+        packed[i] = [float](i)
     end
     var offset_l2 = dist.l2_sq(&(packed[1]), &(packed[2]), 4)
     var offset_dot = dist.dot(&(packed[1]), &(packed[2]), 4)
