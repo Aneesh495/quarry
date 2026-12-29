@@ -1,4 +1,5 @@
 import os
+import sys
 import ctypes
 from typing import List, Tuple, Any, Optional
 from pyquarry.cursor import Cursor
@@ -14,12 +15,12 @@ def _find_libquarry() -> str:
 
     # Look in ../../lib relative to this file
     base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    dylib_path = os.path.join(base_dir, "lib", "libquarry.dylib")
-    so_path = os.path.join(base_dir, "lib", "libquarry.so")
-    if os.path.exists(dylib_path):
-        return dylib_path
-    if os.path.exists(so_path):
-        return so_path
+    suffix = ".dylib" if sys.platform == "darwin" else ".so" if sys.platform.startswith("linux") else None
+    if suffix is None:
+        raise RuntimeError(f"Unsupported native Quarry platform: {sys.platform}; set PYQUARRY_LIBRARY explicitly")
+    library_path = os.path.join(base_dir, "lib", "libquarry" + suffix)
+    if os.path.isfile(library_path):
+        return library_path
     raise RuntimeError(f"Could not locate libquarry shared library in {os.path.join(base_dir, 'lib')}; set PYQUARRY_LIBRARY to the absolute path of the built library")
 
 class _QuarryBindings:

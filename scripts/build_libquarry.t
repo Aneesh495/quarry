@@ -17,6 +17,11 @@ local exports = {
     quarry_vector_knn = c_api.quarry_vector_knn
 }
 
-print("Compiling lib/libquarry.dylib via terralib.saveobj...")
-terralib.saveobj("lib/libquarry.dylib", exports)
-print("lib/libquarry.dylib successfully generated!")
+local suffix
+if jit.os == "OSX" then suffix = ".dylib"
+elseif jit.os == "Linux" then suffix = ".so"
+else error("unsupported native library platform: " .. jit.os) end
+local output = "lib/libquarry" .. suffix
+print("Compiling " .. output .. " via terralib.saveobj...")
+terralib.saveobj(output, exports)
+print(output .. " successfully generated!")
