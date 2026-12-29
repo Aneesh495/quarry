@@ -26,7 +26,7 @@ struct QuarryFileHeader {
 
 -- Serializes an in-memory Table to a native .quarry file
 local terra save_table_fn(t: &Table, file_path: &int8) : bool
-    var fd = C.open(file_path, 0x0601, 0644) -- O_CREAT | O_WRONLY | O_TRUNC
+    var fd = C.creat(file_path, 420) -- POSIX creat: 0644 permissions, honoring umask
     if fd < 0 then return false end
 
     var hdr : QuarryFileHeader

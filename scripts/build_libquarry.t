@@ -17,6 +17,13 @@ local exports = {
     quarry_vector_knn = c_api.quarry_vector_knn
 }
 
-print("Compiling lib/libquarry.dylib via terralib.saveobj...")
-terralib.saveobj("lib/libquarry.dylib", exports)
-print("lib/libquarry.dylib successfully generated!")
+local suffix
+if jit.os == "OSX" then suffix = ".dylib"
+elseif jit.os == "Linux" then suffix = ".so"
+else error("unsupported native library platform: " .. jit.os) end
+local output = "lib/libquarry" .. suffix
+print("Compiling " .. output .. " via terralib.saveobj...")
+-- Terra's compiler does not automatically retain the math dependency on Linux.
+local linker_args = jit.os == "Linux" and {"-lm", "-pthread", "-Wl,-z,defs"} or {}
+terralib.saveobj(output, exports, linker_args)
+print(output .. " successfully generated!")

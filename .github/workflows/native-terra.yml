@@ -1,0 +1,34 @@
+name: Native Terra verification
+on:
+  pull_request:
+    paths: ["src/**", "tests/**", "scripts/**", "Makefile", ".github/workflows/native-terra.yml"]
+  push:
+    branches: [main]
+    paths: ["src/**", "tests/**", "scripts/**", "Makefile", ".github/workflows/native-terra.yml"]
+permissions:
+  contents: read
+jobs:
+  native-terra:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Install pinned Terra 1.2.2
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/terra-Linux-x86_64-bb02b25.tar.xz"
+          curl --fail --location --retry 3 --output "$archive" https://github.com/terralang/terra/releases/download/release-1.2.2/terra-Linux-x86_64-bb02b25.tar.xz
+          echo "7359c60f056a0300c1f3cbc11c26f370b62f6b8216190a78739b362ccf432593  $archive" | sha256sum --check
+          mkdir "$RUNNER_TEMP/terra"
+          tar -xJf "$archive" --strip-components=1 -C "$RUNNER_TEMP/terra"
+          test -x "$RUNNER_TEMP/terra/bin/terra"
+          echo "$RUNNER_TEMP/terra/bin" >> "$GITHUB_PATH"
+      - name: Run native vector regression
+        run: stdbuf -oL -eL terra tests/test_vector_index.t
+      - name: Run native fresh-file persistence and rewrite regression
+        run: stdbuf -oL -eL terra tests/test_io.t
+      - name: Build and run master verification
+        run: |
+          make lib
+          make test

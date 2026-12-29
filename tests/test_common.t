@@ -8,6 +8,8 @@ local status = require("src.common.status")
 local timer = require("src.common.timer")
 local simd = require("src.common.simd")
 
+local host_monotonic = jit.os == "OSX" and 6 or 1
+
 terra run_common_tests() : int
     C.printf("=== Running Quarry Common Infrastructure Tests ===\n")
 
@@ -97,6 +99,13 @@ terra run_common_tests() : int
     C.printf("PASS: Structured status and error codes\n")
 
     -- Test 6: High resolution stopwatch
+    var reference_resolution : C.timespec
+    if C.clock_getres(host_monotonic, &reference_resolution) ~= 0 then return 1 end
+    var expected_ns = [double](reference_resolution.tv_sec) * 1000000000.0 + [double](reference_resolution.tv_nsec)
+    if timer.clock_resolution_ns() ~= expected_ns then
+        C.printf("FAIL: profiling clock is not the host monotonic clock resolution\n")
+        return 1
+    end
     var sw : timer.Stopwatch
     sw:start()
     C.usleep(1000) -- sleep 1ms

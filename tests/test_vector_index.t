@@ -31,6 +31,47 @@ terra run_vector_tests() : int
     end
     C.printf("PASS: SIMD Cosine, Dot product, and Euclidean distance kernels\n")
 
+    -- Cosine is scale invariant over finite nonzero float vectors.
+    -- Widening only the denominator cannot recover already-overflowed dots.
+    var large : float[5]
+    var tiny : float[5]
+    var opposite : float[5]
+    var zero : float[5]
+    for i = 0, 5 do
+        large[i] = [float](i + 1) * 1e30f
+        tiny[i] = [float](i + 1) * 1e-30f
+        opposite[i] = -tiny[i]
+        zero[i] = 0.0f
+    end
+    var same_large = dist.cosine_dist(&(large[0]), &(large[0]), 5)
+    var same_tiny = dist.cosine_dist(&(tiny[0]), &(tiny[0]), 5)
+    var cross_scale = dist.cosine_dist(&(large[0]), &(tiny[0]), 5)
+    var reverse = dist.cosine_dist(&(large[0]), &(opposite[0]), 5)
+    var zero_dist = dist.cosine_dist(&(zero[0]), &(tiny[0]), 5)
+    if not (same_large >= 0.0f and same_large < 1e-5f and
+            same_tiny >= 0.0f and same_tiny < 1e-5f and
+            cross_scale >= 0.0f and cross_scale < 1e-5f and
+            reverse > 1.99999f and reverse <= 2.0f and zero_dist == 1.0f) then
+        C.printf("FAIL: cosine scale invariance (%f %f %f %f %f)\n",
+                 same_large, same_tiny, cross_scale, reverse, zero_dist)
+        return 1
+    end
+    C.printf("PASS: finite cosine scale invariance and exact zero convention\n")
+
+    -- Public distance inputs are ordinary float pointers, not vector-aligned.
+    var packed = [&float](alloc.aligned_alloc(8 * sizeof(float), alloc.CACHE_LINE))
+    for i = 0, 8 do
+        packed[i] = [float](i)
+    end
+    var offset_l2 = dist.l2_sq(&(packed[1]), &(packed[2]), 4)
+    var offset_dot = dist.dot(&(packed[1]), &(packed[2]), 4)
+    alloc.aligned_free(packed)
+    if offset_l2 ~= 4.0f or offset_dot ~= 40.0f then
+        C.printf("FAIL: scalar-aligned distance inputs (%f %f)\n", offset_l2, offset_dot)
+        return 1
+    end
+    C.printf("PASS: scalar-aligned distance inputs\n")
+
     -- Test 2: HNSW Index construction and k-NN search
     var idx : hnsw.HnswIndex
     idx:init(4, 32, 16, 32)

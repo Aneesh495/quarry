@@ -11,14 +11,21 @@ dist.METRIC_COSINE  = 3
 dist.METRIC_DOT     = 4
 dist.METRIC_L1      = 5
 
+-- A public float pointer only guarantees scalar alignment. Build
+-- lanes from scalar reads so neither a query slice nor a packed row is
+-- incorrectly promised to the compiler as vector-aligned.
+local terra load4f(p: &float) : vector(float, 4)
+    return vector(p[0], p[1], p[2], p[3])
+end
+
 -- Squared Euclidean distance with 4-wide SIMD unrolling
 local terra l2_sq_fn(a: &float, b: &float, dim: uint32) : float
     var total : float = 0.0f
     var i : uint32 = 0
 
     while i + 4 <= dim do
-        var va = @[&vector(float, 4)](&(a[i]))
-        var vb = @[&vector(float, 4)](&(b[i]))
+        var va = load4f(&(a[i]))
+        var vb = load4f(&(b[i]))
         var diff = va - vb
         var sq = diff * diff
         total = total + (sq[0] + sq[1] + sq[2] + sq[3])
@@ -45,8 +52,8 @@ local terra dot_fn(a: &float, b: &float, dim: uint32) : float
     var i : uint32 = 0
 
     while i + 4 <= dim do
-        var va = @[&vector(float, 4)](&(a[i]))
-        var vb = @[&vector(float, 4)](&(b[i]))
+        var va = load4f(&(a[i]))
+        var vb = load4f(&(b[i]))
         var prod = va * vb
         total = total + (prod[0] + prod[1] + prod[2] + prod[3])
         i = i + 4
@@ -60,17 +67,26 @@ local terra dot_fn(a: &float, b: &float, dim: uint32) : float
     return total
 end
 
--- Cosine distance: 1.0 - (dot(a, b) / (|a| * |b|))
+-- Cosine distance: widen each component before multiplication.
+-- A finite float32 product and every uint32-sized sum fit in double,
+-- including squares of subnormal float32 values. Do not classify tiny
+-- nonzero vectors as zero, or reuse the float-returning dot kernel.
 local terra cosine_dist_fn(a: &float, b: &float, dim: uint32) : float
-    var dot_val = dot_fn(a, b, dim)
-    var norm_a = C.sqrtf(dot_fn(a, a, dim))
-    var norm_b = C.sqrtf(dot_fn(b, b, dim))
-    var denom = norm_a * norm_b
-    if denom < 1e-9f then return 1.0f end
-    var sim = dot_val / denom
-    if sim > 1.0f then sim = 1.0f end
-    if sim < -1.0f then sim = -1.0f end
-    return 1.0f - sim
+    var dot_val : double = 0.0
+    var sum_a : double = 0.0
+    var sum_b : double = 0.0
+    for i = 0, dim do
+        var av = [double](a[i])
+        var bv = [double](b[i])
+        dot_val = dot_val + av * bv
+        sum_a = sum_a + av * av
+        sum_b = sum_b + bv * bv
+    end
+    if sum_a == 0.0 or sum_b == 0.0 then return 1.0f end
+    var sim = dot_val / (C.sqrt(sum_a) * C.sqrt(sum_b))
+    if sim > 1.0 then sim = 1.0 end
+    if sim < -1.0 then sim = -1.0 end
+    return [float](1.0 - sim)
 end
 
 -- Manhattan distance (L1)

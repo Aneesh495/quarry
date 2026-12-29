@@ -9,6 +9,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$SCRIPT_DIR"
 
 export PATH="$HOME/.local/bin:$PATH"
+# Test the library built in this checkout, not an unrelated installed copy.
+case "$(uname -s)" in
+    Linux) export LD_LIBRARY_PATH="$SCRIPT_DIR/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
+    Darwin) export DYLD_LIBRARY_PATH="$SCRIPT_DIR/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" ;;
+    *) echo "Unsupported native test platform" >&2; exit 1 ;;
+esac
 
 GREEN='\033[0;32m'
 RED='\033[0;31m'
