@@ -11,14 +11,21 @@ dist.METRIC_COSINE  = 3
 dist.METRIC_DOT     = 4
 dist.METRIC_L1      = 5
 
+-- A public float pointer only guarantees scalar alignment. Build
+-- lanes from scalar reads so neither a query slice nor a packed row is
+-- incorrectly promised to the compiler as vector-aligned.
+local terra load4f(p: &float) : vector(float, 4)
+    return vector(p[0], p[1], p[2], p[3])
+end
+
 -- Squared Euclidean distance with 4-wide SIMD unrolling
 local terra l2_sq_fn(a: &float, b: &float, dim: uint32) : float
     var total : float = 0.0f
     var i : uint32 = 0
 
     while i + 4 <= dim do
-        var va = @[&vector(float, 4)](&(a[i]))
-        var vb = @[&vector(float, 4)](&(b[i]))
+        var va = load4f(&(a[i]))
+        var vb = load4f(&(b[i]))
         var diff = va - vb
         var sq = diff * diff
         total = total + (sq[0] + sq[1] + sq[2] + sq[3])
@@ -45,8 +52,8 @@ local terra dot_fn(a: &float, b: &float, dim: uint32) : float
     var i : uint32 = 0
 
     while i + 4 <= dim do
-        var va = @[&vector(float, 4)](&(a[i]))
-        var vb = @[&vector(float, 4)](&(b[i]))
+        var va = load4f(&(a[i]))
+        var vb = load4f(&(b[i]))
         var prod = va * vb
         total = total + (prod[0] + prod[1] + prod[2] + prod[3])
         i = i + 4
