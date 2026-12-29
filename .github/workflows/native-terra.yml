@@ -25,7 +25,7 @@ jobs:
           test -x "$RUNNER_TEMP/terra/bin/terra"
           echo "$RUNNER_TEMP/terra/bin" >> "$GITHUB_PATH"
       - name: Run native vector regression
-        run: terra tests/test_vector_index.t
+        run: stdbuf -oL -eL terra tests/test_vector_index.t
       - name: Build and run master verification
         run: |
           make lib
