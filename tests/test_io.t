@@ -35,16 +35,46 @@ terra run_io_tests() : int
         orig_table.total_rows = orig_table.total_rows + 1
     end
 
+    -- Each run uses its own empty directory. Creation is tested, not an
+    -- accidentally pre-existing file left by another run.
+    var directory : int8[64]
+    C.strcpy(&(directory[0]), "/tmp/quarry-io-XXXXXX")
+    if C.mkdtemp(&(directory[0])) == nil then return 1 end
+    var bin_path : int8[128]
+    var csv_path : int8[128]
+    C.snprintf(&(bin_path[0]), 128, "%s/table.quarry", &(directory[0]))
+    C.snprintf(&(csv_path[0]), 128, "%s/export.csv", &(directory[0]))
+
     -- Test 1: Native binary format roundtrip
-    var bin_path = "/tmp/test_table.quarry"
-    var save_ok = binary.save_table(&orig_table, bin_path)
+    var save_ok = binary.save_table(&orig_table, &(bin_path[0]))
     if not save_ok then
         C.printf("FAIL: save_table failed\n")
         return 1
     end
 
+    var fd = C.open(&(bin_path[0]), 0, 0)
+    if fd < 0 then return 1 end
+    var binary_size = C.lseek(fd, 0, 2)
+    C.close(fd)
+    if binary_size <= 0 then return 1 end
+    -- Append one extra byte, then save the table again: no stale tail.
+    fd = C.open(&(bin_path[0]), 1, 0)
+    if fd < 0 then return 1 end
+    C.lseek(fd, 0, 2)
+    if C.write(fd, "x", 1) ~= 1 then C.close(fd); return 1 end
+    C.close(fd)
+    if not binary.save_table(&orig_table, &(bin_path[0])) then return 1 end
+    fd = C.open(&(bin_path[0]), 0, 0)
+    if fd < 0 then return 1 end
+    var rewritten_size = C.lseek(fd, 0, 2)
+    C.close(fd)
+    if rewritten_size ~= binary_size then
+        C.printf("FAIL: binary rewrite retained a stale tail\n")
+        return 1
+    end
+
     var loaded_table : Table
-    var load_ok = binary.load_table(bin_path, &loaded_table)
+    var load_ok = binary.load_table(&(bin_path[0]), &loaded_table)
     if not load_ok or loaded_table.total_rows ~= 100 then
         C.printf("FAIL: load_table failed or total_rows mismatch (got %llu)\n", loaded_table.total_rows)
         return 1
@@ -58,12 +88,32 @@ terra run_io_tests() : int
     C.printf("PASS: Native .quarry binary persistence serialization and deserialization\n")
 
     -- Test 2: CSV parsing and export
-    var csv_path = "/tmp/test_export.csv"
-    var csv_ok = csv.export_csv(&orig_table, csv_path)
+    var csv_ok = csv.export_csv(&orig_table, &(csv_path[0]))
     if not csv_ok then
         C.printf("FAIL: export_csv failed\n")
         return 1
     end
+
+    fd = C.open(&(csv_path[0]), 0, 0)
+    if fd < 0 then return 1 end
+    var csv_size = C.lseek(fd, 0, 2)
+    C.close(fd)
+    if csv_size <= 0 then return 1 end
+    fd = C.open(&(csv_path[0]), 1, 0)
+    if fd < 0 then return 1 end
+    C.lseek(fd, 0, 2)
+    if C.write(fd, "stale", 5) ~= 5 then C.close(fd); return 1 end
+    C.close(fd)
+    if not csv.export_csv(&orig_table, &(csv_path[0])) then return 1 end
+    fd = C.open(&(csv_path[0]), 0, 0)
+    if fd < 0 then return 1 end
+    var csv_rewritten_size = C.lseek(fd, 0, 2)
+    C.close(fd)
+    if csv_rewritten_size ~= csv_size then
+        C.printf("FAIL: CSV rewrite retained a stale tail\n")
+        return 1
+    end
+    C.printf("PASS: fresh binary and CSV paths and exact rewrite truncation\n")
 
     var csv_table : Table
     csv_table:init("csv_import", 2, &(col_names[0]), &(col_tps[0]))
@@ -92,6 +142,9 @@ terra run_io_tests() : int
     orig_table:destroy()
     loaded_table:destroy()
     csv_table:destroy()
+    C.unlink(&(bin_path[0]))
+    C.unlink(&(csv_path[0]))
+    C.rmdir(&(directory[0]))
 
     C.printf("=== ALL I/O TESTS PASSED (3/3) ===\n")
     return 0
