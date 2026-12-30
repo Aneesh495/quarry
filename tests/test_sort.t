@@ -782,10 +782,108 @@ local terra check_statement_order(): bool
     another.num_rows=1
     t.total_rows=7
     var multi=api.quarry_prepare(db,"SELECT * FROM sample ORDER BY a;")
-    if multi ~= nil then ok=false end
+    if multi == nil then ok=false
+    else
+        var expected_multi : int64[7]
+        expected_multi[0]=6; expected_multi[1]=1; expected_multi[2]=2
+        expected_multi[3]=4; expected_multi[4]=0; expected_multi[5]=3; expected_multi[6]=5
+        for i=0,7 do
+            if api.quarry_step(multi) ~= 100 or api.quarry_column_int64(multi,0) ~= expected_multi[i] then ok=false end
+        end
+        if api.quarry_step(multi) ~= 101 then ok=false end
+    end
     api.quarry_finalize(multi)
     api.quarry_close(db)
     return ok
 end
 assert(check_statement_order(), "native statement ORDER BY, projection, LIMIT or cursor isolation failed")
 print("PASS: native prepared statements honor stable composite ORDER BY, LIMIT/OFFSET, projection and independent cursors")
+
+-- The native ABI must retain a chunk identity for every ordered row. Use
+-- different nonmonotonic physical selections, complete peer tuples across
+-- chunks, empty chunks, integer precision above 2^53, NULL, and NaN.
+local terra check_multichunk_order(): bool
+    var db=api.quarry_open(":memory:")
+    if db == nil then return false end
+    if api.quarry_exec(db,"CREATE TABLE multi (id BIGINT, a BIGINT, b DOUBLE);") ~= 0 then
+        api.quarry_close(db); return false
+    end
+    var t=db.catalog:get_table("multi")
+    if t == nil then api.quarry_close(db); return false end
+    var empty=t:new_chunk()
+    var left=t:new_chunk()
+    var middle=t:new_chunk()
+    var right=t:new_chunk()
+    var tail=t:new_chunk()
+    var selection_a : uint32[4]
+    selection_a[0]=5; selection_a[1]=1; selection_a[2]=7; selection_a[3]=2
+    var selection_b : uint32[4]
+    selection_b[0]=3; selection_b[1]=0; selection_b[2]=6; selection_b[3]=4
+    var base : int64=9007199254740992LL
+    var av : int64[8]
+    av[0]=base+1; av[1]=base; av[2]=base; av[3]=base+1
+    av[4]=base; av[5]=base+1; av[6]=base-1; av[7]=base+1
+    var bv : double[8]
+    var zero : double=0.0
+    bv[0]=2.0; bv[1]=4.0; bv[2]=zero/zero; bv[3]=2.0
+    bv[4]=4.0; bv[5]=0.0; bv[6]=-1.0; bv[7]=3.0
+    for i=0,8 do
+        var c=left
+        var r=selection_a[i % 4]
+        if i >= 4 then c=right; r=selection_b[i % 4] end
+        c.columns[0]:set_i64(r,[int64](i))
+        c.columns[1]:set_i64(r,av[i])
+        c.columns[2]:set_f64(r,bv[i])
+        if i == 6 then c.columns[1]:set_null(r) end
+        if i == 5 then c.columns[2]:set_null(r) end
+    end
+    left:set_selection(&(selection_a[0]),4)
+    right:set_selection(&(selection_b[0]),4)
+    t.total_rows=8
+    var a=api.quarry_prepare(db,"SELECT id, b, a FROM multi ORDER BY a ASC NULLS LAST, b DESC NULLS FIRST LIMIT 4 OFFSET 2;")
+    var b=api.quarry_prepare(db,"SELECT id, a, b FROM multi ORDER BY a DESC NULLS FIRST, b ASC NULLS LAST;")
+    var full=api.quarry_prepare(db,"SELECT id FROM multi ORDER BY a ASC NULLS LAST, b DESC NULLS FIRST;")
+    var none=api.quarry_prepare(db,"SELECT id FROM multi ORDER BY a LIMIT 5 OFFSET 99;")
+    var ok=true
+    if a == nil or b == nil or full == nil or none == nil then ok=false
+    else
+        var first : int64[4]
+        first[0]=2; first[1]=5; first[2]=7; first[3]=0
+        var second : int64[8]
+        second[0]=6; second[1]=0; second[2]=3; second[3]=7
+        second[4]=5; second[5]=1; second[6]=4; second[7]=2
+        var ascending : int64[8]
+        ascending[0]=1; ascending[1]=4; ascending[2]=2; ascending[3]=5
+        ascending[4]=7; ascending[5]=0; ascending[6]=3; ascending[7]=6
+        if api.quarry_column_count(a) ~= 3 or api.quarry_column_count(full) ~= 1 or
+           api.quarry_step(none) ~= 101 then ok=false end
+        for i=0,8 do
+            if i < 4 then
+                if api.quarry_step(a) ~= 100 or api.quarry_column_int64(a,0) ~= first[i] or
+                   api.quarry_column_int64(a,2) ~= av[first[i]] then ok=false end
+                if first[i] == 5 then
+                    if api.quarry_column_is_null(a,1) ~= 1 then ok=false end
+                elseif first[i] == 2 then
+                    var v=api.quarry_column_double(a,1)
+                    if v == v or api.quarry_column_is_null(a,1) ~= 0 then ok=false end
+                elseif api.quarry_column_double(a,1) ~= bv[first[i]] then ok=false end
+            end
+            if api.quarry_step(b) ~= 100 or api.quarry_column_int64(b,0) ~= second[i] then ok=false end
+            if second[i] == 6 then
+                if api.quarry_column_is_null(b,1) ~= 1 then ok=false end
+            elseif api.quarry_column_int64(b,1) ~= av[second[i]] then ok=false end
+            if api.quarry_step(full) ~= 100 or api.quarry_column_int64(full,0) ~= ascending[i] then ok=false end
+        end
+        if api.quarry_step(a) ~= 101 or api.quarry_step(b) ~= 101 or api.quarry_step(full) ~= 101 then ok=false end
+    end
+    api.quarry_finalize(a); api.quarry_finalize(b); api.quarry_finalize(full); api.quarry_finalize(none)
+    if not left.has_selection or not right.has_selection or left.num_rows ~= 4 or right.num_rows ~= 4 or
+       empty.num_rows ~= 0 or middle.num_rows ~= 0 or tail.num_rows ~= 0 then ok=false end
+    for i=0,4 do
+        if left:get_row_index(i) ~= selection_a[i] or right:get_row_index(i) ~= selection_b[i] then ok=false end
+    end
+    api.quarry_close(db)
+    return ok
+end
+assert(check_multichunk_order(), "native multi-chunk ordered row references lost chunk identity, peers or cursor state")
+print("PASS: global ordered native cursor over five chunks, empty morsels, selected peers, exact integer keys, NaN, NULL and offsets")
