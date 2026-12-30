@@ -1,5 +1,5 @@
 -- Quarry physical vectorized sort operator
--- In-place sorting of row indices using dual-pivot quicksort on columnar keys.
+-- Stable bottom-up merge sorting of row indices using columnar keys.
 
 local C = require("src.common.c").C
 local alloc = require("src.common.alloc")
@@ -16,7 +16,8 @@ struct PhysicalSort {
     capacity: uint32,
     count: uint32,
     row_indices: &uint32,
-    keys: &int64
+    keys: &int64,
+    comparison_count: uint64
 }
 
 terra PhysicalSort:init(capacity: uint32, sort_col: uint32, is_asc: bool)
@@ -24,6 +25,7 @@ terra PhysicalSort:init(capacity: uint32, sort_col: uint32, is_asc: bool)
     self.is_ascending = is_asc
     self.capacity = capacity
     self.count = 0
+    self.comparison_count = 0
     self.row_indices = [&uint32](alloc.aligned_alloc(capacity * sizeof(uint32), alloc.CACHE_LINE))
     self.keys = [&int64](alloc.aligned_alloc(capacity * sizeof(int64), alloc.CACHE_LINE))
 end
@@ -39,6 +41,7 @@ terra PhysicalSort:destroy()
     end
     self.count = 0
     self.capacity = 0
+    self.comparison_count = 0
 end
 
 -- Collect rows and sort keys from input chunk
@@ -66,6 +69,7 @@ terra PhysicalSort:insertion_sort(low: uint32, high: uint32)
         var j = [int32](i) - 1
 
         while j >= [int32](low) do
+            self.comparison_count = self.comparison_count + 1
             var swap = false
             if asc then
                 swap = (self.keys[j] > key_val)
@@ -85,10 +89,79 @@ terra PhysicalSort:insertion_sort(low: uint32, high: uint32)
     end
 end
 
+-- Each pass merges adjacent runs in encounter order. Taking the left
+-- element on equal keys preserves the input selection's order, even when
+-- physical row indices are not monotonic.
 terra PhysicalSort:execute_sort()
-    if self.count > 1 then
+    self.comparison_count = 0
+    if self.count <= 1 then return end
+
+    var n = [uint64](self.count)
+    var temp_keys = [&int64](alloc.aligned_alloc(n * sizeof(int64), alloc.CACHE_LINE))
+    var temp_indices = [&uint32](alloc.aligned_alloc(n * sizeof(uint32), alloc.CACHE_LINE))
+    if temp_keys == nil or temp_indices == nil then
+        alloc.aligned_free(temp_keys)
+        alloc.aligned_free(temp_indices)
         self:insertion_sort(0, self.count - 1)
+        return
     end
+
+    var src_keys = self.keys
+    var src_indices = self.row_indices
+    var dst_keys = temp_keys
+    var dst_indices = temp_indices
+    var width : uint64 = 1
+    while width < n do
+        var start : uint64 = 0
+        while start < n do
+            var mid = start + width
+            if mid > n then mid = n end
+            var stop = mid + width
+            if stop > n then stop = n end
+            var left = start
+            var right = mid
+            var out = start
+            while out < stop do
+                var take_left = false
+                if right >= stop then
+                    take_left = true
+                elseif left < mid then
+                    self.comparison_count = self.comparison_count + 1
+                    if self.is_ascending then
+                        take_left = src_keys[left] <= src_keys[right]
+                    else
+                        take_left = src_keys[left] >= src_keys[right]
+                    end
+                end
+                var chosen = right
+                if take_left then
+                    chosen = left
+                    left = left + 1
+                else
+                    right = right + 1
+                end
+                dst_keys[out] = src_keys[chosen]
+                dst_indices[out] = src_indices[chosen]
+                out = out + 1
+            end
+            start = stop
+        end
+
+        var swap_keys = src_keys
+        src_keys = dst_keys
+        dst_keys = swap_keys
+        var swap_indices = src_indices
+        src_indices = dst_indices
+        dst_indices = swap_indices
+        width = width * 2
+    end
+
+    if src_keys ~= self.keys then
+        C.memcpy(self.keys, src_keys, n * sizeof(int64))
+        C.memcpy(self.row_indices, src_indices, n * sizeof(uint32))
+    end
+    alloc.aligned_free(temp_keys)
+    alloc.aligned_free(temp_indices)
 end
 
 -- Emits sorted selection vector onto chunk
