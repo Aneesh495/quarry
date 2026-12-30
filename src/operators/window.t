@@ -39,6 +39,7 @@ terra PhysicalWindow:init(func: int32, order_col: uint32)
     self.prev_key.integer_value = 0
     self.prev_key.real_value = 0.0
     self.prev_key.is_float = false
+    self.prev_key.is_unsigned = false
     self.prev_key.is_null = false
     self.prev_partition = self.prev_key
     self.has_prev = false

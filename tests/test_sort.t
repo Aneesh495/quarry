@@ -573,19 +573,27 @@ print("PASS: six native partitioned-window cases over grouped selected chunks, f
 
 -- The UINT64 scalar order must respect the unsigned high bit instead of
 -- reinterpreting it as a negative signed integer.
-local terra check_unsigned_sort_rank(asc: bool): bool
+local terra check_unsigned_sort_rank(asc: bool, tid: int32): bool
     var c : DataChunk
     var dt : types.DataType[2]
-    dt[0]=types.make_type(types.UINT64, 0)
+    dt[0]=types.make_type(tid, 0)
     dt[1]=types.make_type(types.INT64, 0)
     c:init(2, &(dt[0]), 8)
-    var values = [&uint64](c.columns[0].raw_data)
-    values[0]=0x8000000000000000ULL
-    values[1]=0ULL
-    values[2]=0xFFFFFFFFFFFFFFFFULL
-    values[3]=0x7FFFFFFFFFFFFFFFULL
-    values[4]=0x8000000000000000ULL
-    values[5]=99ULL; c.columns[0]:set_null(5)
+    var maximum : uint64 = 0xFFFFFFFFFFFFFFFFULL
+    if tid == types.UINT8 then maximum=255ULL
+    elseif tid == types.UINT16 then maximum=65535ULL
+    elseif tid == types.UINT32 then maximum=4294967295ULL end
+    var high = (maximum >> 1) + 1
+    var values : uint64[6]
+    values[0]=high; values[1]=0ULL; values[2]=maximum
+    values[3]=high-1; values[4]=high; values[5]=99ULL
+    for i = 0, 6 do
+        if tid == types.UINT8 then ([&uint8](c.columns[0].raw_data))[i]=[uint8](values[i])
+        elseif tid == types.UINT16 then ([&uint16](c.columns[0].raw_data))[i]=[uint16](values[i])
+        elseif tid == types.UINT32 then ([&uint32](c.columns[0].raw_data))[i]=[uint32](values[i])
+        else ([&uint64](c.columns[0].raw_data))[i]=values[i] end
+    end
+    c.columns[0]:set_null(5)
     var selection : uint32[6]
     for i = 0, 6 do selection[i]=5-i end
     c:set_selection(&(selection[0]), 6)
@@ -613,7 +621,86 @@ local terra check_unsigned_sort_rank(asc: bool): bool
     return ok
 end
 
-local ua=check_unsigned_sort_rank(true)
-local ud=check_unsigned_sort_rank(false)
-print("unsigned high-bit native sort/rank controls:", ua, ud)
-assert(ua and ud, "UINT64 ordering used signed reinterpretation")
+
+for _, tid in ipairs({types.UINT8,types.UINT16,types.UINT32,types.UINT64}) do
+    for _, asc in ipairs({true,false}) do
+        assert(check_unsigned_sort_rank(asc,tid), "unsigned native width order or peer mismatch")
+    end
+end
+
+local terra check_signed_width(asc: bool, tid: int32): bool
+    var c : DataChunk
+    var dt : types.DataType[2]
+    dt[0]=types.make_type(tid, 0)
+    dt[1]=types.make_type(types.INT64, 0)
+    c:init(2, &(dt[0]), 8)
+    var values : int64[5]
+    values[0]=-5; values[1]=2; values[2]=0; values[3]=-5; values[4]=99
+    var selection : uint32[5]
+    for i = 0, 5 do
+        if tid == types.INT8 then ([&int8](c.columns[0].raw_data))[i]=[int8](values[i])
+        elseif tid == types.INT16 then ([&int16](c.columns[0].raw_data))[i]=[int16](values[i])
+        elseif tid == types.INT32 or tid == types.DATE then ([&int32](c.columns[0].raw_data))[i]=[int32](values[i])
+        else ([&int64](c.columns[0].raw_data))[i]=values[i] end
+        selection[i]=4-i
+    end
+    c.columns[0]:set_null(4)
+    c:set_selection(&(selection[0]), 5)
+    var op : sort.PhysicalSort
+    op:init(8,0,asc); op:sink(&c); op:execute_sort(); op:emit_selection(&c)
+    var w : win.PhysicalWindow
+    w:init(win.WIN_RANK,0); w:execute(&c,1)
+    var expected : uint32[5]
+    var ranks : int64[5]
+    if asc then
+        expected[0]=3; expected[1]=0; expected[2]=2; expected[3]=1
+        ranks[0]=1; ranks[1]=1; ranks[2]=3; ranks[3]=4
+    else
+        expected[0]=1; expected[1]=2; expected[2]=3; expected[3]=0
+        ranks[0]=1; ranks[1]=2; ranks[2]=3; ranks[3]=3
+    end
+    expected[4]=4; ranks[4]=5
+    var ok=c.num_rows==5
+    for i=0,5 do
+        if c:get_row_index(i)~=expected[i] or c.columns[1]:get_i64(expected[i])~=ranks[i] then ok=false end
+    end
+    op:destroy(); c:destroy()
+    return ok
+end
+for _, tid in ipairs({types.INT8,types.INT16,types.INT32,types.INT64,types.DATE,types.TIMESTAMP}) do
+    for _, asc in ipairs({true,false}) do
+        assert(check_signed_width(asc,tid), "signed native width order or peer mismatch")
+    end
+end
+
+local terra check_boolean_width(asc: bool): bool
+    var c : DataChunk
+    var dt : types.DataType[2]
+    dt[0]=types.make_type(types.BOOL, 0)
+    dt[1]=types.make_type(types.INT64, 0)
+    c:init(2, &(dt[0]), 8)
+    c.columns[0]:set_bool(0,true); c.columns[0]:set_bool(1,false)
+    c.columns[0]:set_bool(2,true); c.columns[0]:set_bool(3,false)
+    c.columns[0]:set_bool(4,true); c.columns[0]:set_null(4)
+    var selection : uint32[5]
+    for i=0,5 do selection[i]=4-i end
+    c:set_selection(&(selection[0]),5)
+    var op : sort.PhysicalSort
+    op:init(8,0,asc); op:sink(&c); op:execute_sort(); op:emit_selection(&c)
+    var w : win.PhysicalWindow
+    w:init(win.WIN_RANK,0); w:execute(&c,1)
+    var expected : uint32[5]
+    if asc then expected[0]=3; expected[1]=1; expected[2]=2; expected[3]=0
+    else expected[0]=2; expected[1]=0; expected[2]=3; expected[3]=1 end
+    expected[4]=4
+    var ranks : int64[5]
+    ranks[0]=1; ranks[1]=1; ranks[2]=3; ranks[3]=3; ranks[4]=5
+    var ok=c.num_rows==5
+    for i=0,5 do
+        if c:get_row_index(i)~=expected[i] or c.columns[1]:get_i64(expected[i])~=ranks[i] then ok=false end
+    end
+    op:destroy(); c:destroy()
+    return ok
+end
+assert(check_boolean_width(true) and check_boolean_width(false), "boolean native width order or peer mismatch")
+print("PASS: 22 native scalar-width sort and rank cases covering signed, unsigned, boolean and temporal keys")
