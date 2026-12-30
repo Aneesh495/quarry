@@ -32,3 +32,30 @@ jobs:
         run: |
           make lib
           make test
+
+      - name: Reproduce and independently verify relocated ordered source
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/package-ordered-source.py "$RUNNER_TEMP/quarry-ordered-a.tar"
+          python3 scripts/package-ordered-source.py "$RUNNER_TEMP/quarry-ordered-b.tar"
+          cmp "$RUNNER_TEMP/quarry-ordered-a.tar" "$RUNNER_TEMP/quarry-ordered-b.tar"
+          mkdir "$RUNNER_TEMP/quarry-ordered-relocated"
+          tar -xf "$RUNNER_TEMP/quarry-ordered-a.tar" -C "$RUNNER_TEMP/quarry-ordered-relocated"
+          cd "$RUNNER_TEMP/quarry-ordered-relocated"
+          sha256sum -c MANIFEST.sha256
+          mkdir -p lib
+          terra scripts/build_libquarry.t
+          terra tests/test_parser.t
+          terra tests/test_optimizer.t
+          terra tests/test_sort.t
+          clang -O2 -Iinclude tests/test_ordered_abi.c -Llib -lquarry -o ordered-abi
+          LD_LIBRARY_PATH="$PWD/lib" ./ordered-abi
+          python3 scripts/package-ordered-source.py "$RUNNER_TEMP/quarry-ordered-c.tar"
+          cmp "$RUNNER_TEMP/quarry-ordered-a.tar" "$RUNNER_TEMP/quarry-ordered-c.tar"
+      - name: Retain verified ordered cursor source archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: quarry-ordered-source
+          path: ${{ runner.temp }}/quarry-ordered-a.tar
+          if-no-files-found: error

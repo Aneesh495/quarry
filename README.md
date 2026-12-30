@@ -303,3 +303,6 @@ the table. Ordered queries requiring filters, joins, aggregation, computed or
 unsupported key types are rejected instead of silently
 returning an unordered or partial result. Empty and selected morsels are traversed in encounter order; complete peers retain that order. The older unordered cursor path is
 unchanged; this is not a complete SQL execution planner or external sort.
+
+The [native ordered cursor source kit](docs/ORDERED_CURSOR_SOURCE.md) can be
+rebuilt and verified independently from a deterministic source archive.
