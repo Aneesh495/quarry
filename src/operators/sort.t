@@ -186,5 +186,77 @@ terra PhysicalSort:emit_selection(target_chunk: &DataChunk)
     target_chunk:set_selection(self.row_indices, self.count)
 end
 
+-- Global ordered cursors carry a stable physical row identity across
+-- morsels. The sort never modifies a source chunk's selection vector.
+struct OrderedRow {
+    source: &DataChunk,
+    physical: uint32
+}
+
+struct KeyedRow {
+    row: OrderedRow,
+    key: SortKey
+}
+
+-- Stable least-significant-key passes share two scratch runs and load each
+-- typed key once per row per pass. All row references have been validated
+-- by the caller. Memory remains O(rows) independently of key count.
+terra sort_ordered_rows(rows: &OrderedRow, count: uint32,
+                        key_indices: &uint32, ascending: &bool,
+                        nulls_first: &bool, num_keys: uint32): bool
+    if count <= 1 then return true end
+    var n=[uint64](count)
+    var scratch_a=[&KeyedRow](alloc.aligned_alloc(n*sizeof(KeyedRow),alloc.CACHE_LINE))
+    var scratch_b=[&KeyedRow](alloc.aligned_alloc(n*sizeof(KeyedRow),alloc.CACHE_LINE))
+    if scratch_a == nil or scratch_b == nil then
+        alloc.aligned_free(scratch_a); alloc.aligned_free(scratch_b)
+        return false
+    end
+    var k=[int32](num_keys)-1
+    while k >= 0 do
+        for i=0,n do
+            scratch_a[i].row=rows[i]
+            scratch_a[i].key=ordering.load_key(&(rows[i].source.columns[key_indices[k]]),rows[i].physical)
+        end
+        var src=scratch_a
+        var dst=scratch_b
+        var width : uint64=1
+        while width < n do
+            var start : uint64=0
+            while start < n do
+                var mid=start+width
+                if mid > n then mid=n end
+                var stop=mid+width
+                if stop > n then stop=n end
+                var left=start
+                var right=mid
+                for out=start,stop do
+                    var take_left=false
+                    if right >= stop then take_left=true
+                    elseif left < mid then
+                        take_left=ordering.before_or_equal(src[left].key,src[right].key,
+                            ascending[k],nulls_first[k])
+                    end
+                    if take_left then
+                        dst[out]=src[left]; left=left+1
+                    else
+                        dst[out]=src[right]; right=right+1
+                    end
+                end
+                start=stop
+            end
+            var swap=src
+            src=dst; dst=swap
+            width=width*2
+        end
+        for i=0,n do rows[i]=src[i].row end
+        k=k-1
+    end
+    alloc.aligned_free(scratch_a); alloc.aligned_free(scratch_b)
+    return true
+end
+
 sort.PhysicalSort = PhysicalSort
+sort.OrderedRow = OrderedRow
+sort.sort_ordered_rows = sort_ordered_rows
 return sort
