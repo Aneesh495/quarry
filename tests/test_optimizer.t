@@ -127,9 +127,22 @@ terra run_optimizer_tests() : int
     end
     C.printf("PASS: per-key NULL placement survives logical planning\n")
 
+    -- OFFSET alone is represented as an unbounded logical limit with an offset.
+    order_parser:init("SELECT id FROM orders ORDER BY id OFFSET 7;", &arena)
+    order_stmt=order_parser:parse()
+    if order_stmt == nil or order_parser.has_error then return 1 end
+    order_plan=pl:create_logical_plan(&(order_stmt.select_stmt))
+    if order_plan == nil or order_plan.op_type ~= plan.LOGICAL_LIMIT or
+       order_plan.limit_val ~= -1 or order_plan.offset_val ~= 7 or
+       order_plan.left == nil or order_plan.left.op_type ~= plan.LOGICAL_SORT then
+        C.printf("FAIL: standalone offset lost during logical planning\n")
+        return 1
+    end
+    C.printf("PASS: standalone offset survives logical planning\n")
+
     my_cat:destroy()
     arena:destroy()
-    C.printf("=== ALL OPTIMIZER TESTS PASSED (5/5) ===\n")
+    C.printf("=== ALL OPTIMIZER TESTS PASSED (6/6) ===\n")
     return 0
 end
 

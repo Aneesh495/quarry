@@ -184,6 +184,27 @@ terra Parser:parse_expression(min_prec: int32) : &ExprNode
     return left
 end
 
+-- Parse a decimal count independently of strtoll's saturated value.
+-- The AST uses -1 only as the internal absent-LIMIT sentinel.
+terra Parser:parse_page_count(): int64
+    if not self:match_token(token.TOKEN_INT_LITERAL) then
+        self:set_error("Expected nonnegative integer pagination count")
+        return -1
+    end
+    var result : int64=0
+    var i : uint32=0
+    while self.prev.lexeme[i] ~= 0 do
+        var digit=[int64](self.prev.lexeme[i])-48
+        if digit < 0 or digit > 9 or result > (9223372036854775807LL-digit)/10 then
+            self:set_error("Pagination count exceeds signed 64-bit range")
+            return -1
+        end
+        result=result*10+digit
+        i=i+1
+    end
+    return result
+end
+
 -- Parse full SELECT query
 terra Parser:parse_select() : &Statement
     var stmt = [&Statement](self.arena:allocate(sizeof(Statement), 8))
@@ -343,16 +364,15 @@ terra Parser:parse_select() : &Statement
         sel.num_order_by = ob_count
     end
 
-    -- Parse optional LIMIT and OFFSET
+    -- OFFSET is valid with or without LIMIT. A missing, fractional,
+    -- negative or overflowing count cannot become an unbounded query.
     if self:match_token(token.TOKEN_LIMIT) then
-        if self:match_token(token.TOKEN_INT_LITERAL) then
-            sel.limit_val = self.prev.int_val
-        end
-        if self:match_token(token.TOKEN_OFFSET) then
-            if self:match_token(token.TOKEN_INT_LITERAL) then
-                sel.offset_val = self.prev.int_val
-            end
-        end
+        sel.limit_val = self:parse_page_count()
+        if self.has_error then return nil end
+    end
+    if self:match_token(token.TOKEN_OFFSET) then
+        sel.offset_val = self:parse_page_count()
+        if self.has_error then return nil end
     end
 
     return stmt
