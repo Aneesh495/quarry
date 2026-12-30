@@ -35,6 +35,7 @@ struct LogicalOperator {
     num_aggregates: uint32,
     order_by: (&ExprNode)[16],
     order_asc: bool[16],
+    order_nulls_first: bool[16],
     num_order_by: uint32,
     limit_val: int64,
     offset_val: int64,

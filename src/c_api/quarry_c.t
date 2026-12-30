@@ -137,6 +137,7 @@ terra bind_ordered_statement(s: &quarry_stmt, t: &Table, sel: &ast.SelectStmt): 
             return false
         end
         op:sink_indices(s.active_chunk,s.row_order,n)
+        op:set_nulls_first(sel.order_nulls_first[k])
         op:execute_sort()
         C.memcpy(s.row_order,op.row_indices,[uint64](n)*sizeof(uint32))
         op:destroy()
@@ -169,6 +170,8 @@ terra quarry_prepare(db: &quarry_db, sql: &int8) : &quarry_stmt
     if stmt == nil or p.has_error then return nil end
 
     if stmt.stmt_type ~= ast.STMT_SELECT then return nil end
+    if stmt.select_stmt.num_order_by > 0 and p.curr.token_type ~= token.TOKEN_EOF and
+       p.curr.token_type ~= token.TOKEN_SEMICOLON then return nil end
 
     var pl : planner.Planner
     pl:init(&(db.catalog), &(db.arena))

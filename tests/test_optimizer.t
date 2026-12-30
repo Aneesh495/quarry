@@ -109,9 +109,27 @@ terra run_optimizer_tests() : int
     end
     C.printf("PASS: Physical plan generation and pipeline boundaries\n")
 
+    -- Test 5: explicit per-key NULL placement survives parser and plan mapping.
+    var order_parser : parser.Parser
+    order_parser:init("SELECT id FROM orders ORDER BY total DESC NULLS FIRST, id ASC NULLS LAST;", &arena)
+    var order_stmt=order_parser:parse()
+    if order_stmt == nil or order_parser.has_error then
+        C.printf("FAIL: explicit NULL placement parse\n")
+        return 1
+    end
+    var order_plan=pl:create_logical_plan(&(order_stmt.select_stmt))
+    if order_plan == nil or order_plan.op_type ~= plan.LOGICAL_SORT or
+       order_plan.num_order_by ~= 2 or order_plan.order_asc[0] or
+       not order_plan.order_asc[1] or not order_plan.order_nulls_first[0] or
+       order_plan.order_nulls_first[1] then
+        C.printf("FAIL: explicit NULL placement lost during logical planning\n")
+        return 1
+    end
+    C.printf("PASS: per-key NULL placement survives logical planning\n")
+
     my_cat:destroy()
     arena:destroy()
-    C.printf("=== ALL OPTIMIZER TESTS PASSED (4/4) ===\n")
+    C.printf("=== ALL OPTIMIZER TESTS PASSED (5/5) ===\n")
     return 0
 end
 

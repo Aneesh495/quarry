@@ -162,6 +162,7 @@ terra Planner:create_logical_plan(sel: &SelectStmt) : &LogicalOperator
         for i = 0, sel.num_order_by do
             sort_op.order_by[i] = sel.order_by[i]
             sort_op.order_asc[i] = sel.order_asc[i]
+            sort_op.order_nulls_first[i] = sel.order_nulls_first[i]
         end
         sort_op.left = current_root
         current_root = sort_op
