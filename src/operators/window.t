@@ -3,6 +3,7 @@
 
 local C = require("src.common.c").C
 local chunk = require("src.storage/chunk")
+local ordering = require("src.operators/order_key")
 
 local DataChunk = chunk.DataChunk
 
@@ -18,8 +19,7 @@ struct PhysicalWindow {
     current_row: uint64,
     current_rank: uint64,
     current_dense_rank: uint64,
-    prev_val: int64,
-    prev_null: bool,
+    prev_key: ordering.OrderKey,
     has_prev: bool
 }
 
@@ -29,8 +29,10 @@ terra PhysicalWindow:init(func: int32, order_col: uint32)
     self.current_row = 0
     self.current_rank = 1
     self.current_dense_rank = 1
-    self.prev_val = 0
-    self.prev_null = false
+    self.prev_key.integer_value = 0
+    self.prev_key.real_value = 0.0
+    self.prev_key.is_float = false
+    self.prev_key.is_null = false
     self.has_prev = false
 end
 
@@ -44,21 +46,18 @@ terra PhysicalWindow:execute(c: &DataChunk, out_col_idx: uint32)
 
     for i = 0, n do
         var phys_idx = c:get_row_index(i)
-        var is_null = ord_col:is_null(phys_idx)
-        var val : int64 = 0
-        if not is_null then val = ord_col:get_i64(phys_idx) end
+        var key = ordering.load_key(ord_col, phys_idx)
         self.current_row = self.current_row + 1
 
         if not self.has_prev then
             self.has_prev = true
             self.current_rank = 1
             self.current_dense_rank = 1
-        elseif is_null ~= self.prev_null or (not is_null and val ~= self.prev_val) then
+        elseif not ordering.same_peer(key, self.prev_key) then
             self.current_rank = self.current_row
             self.current_dense_rank = self.current_dense_rank + 1
         end
-        self.prev_val = val
-        self.prev_null = is_null
+        self.prev_key = key
 
         if self.win_func == win.WIN_ROW_NUMBER then
             out_col:set_i64(phys_idx, [int64](self.current_row))

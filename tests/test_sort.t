@@ -295,24 +295,25 @@ end
 print("PASS: eight native NULL order cases preserve selection order in merge and insertion paths")
 
 -- Fractional keys must not be truncated into integer peer groups.
-local terra check_fractional_sort(asc: bool): bool
+local terra check_fractional_sort(asc: bool, tid: int32, insertion: bool): bool
     var c : DataChunk
     var dt : types.DataType[1]
-    dt[0] = types.make_type(types.DOUBLE, 0)
+    dt[0] = types.make_type(tid, 0)
     c:init(1, &(dt[0]), 8)
-    c.columns[0]:set_f64(0, 1.2)
-    c.columns[0]:set_f64(1, -1.7)
-    c.columns[0]:set_f64(2, 1.1)
-    c.columns[0]:set_f64(3, -1.1)
-    c.columns[0]:set_f64(4, 0.0)
-    c.columns[0]:set_f64(5, 1.2)
+    var values : double[6]
+    values[0]=1.2; values[1]=-1.7; values[2]=1.1
+    values[3]=-1.1; values[4]=0.0; values[5]=1.2
+    for i = 0, 6 do
+        if tid == types.FLOAT then c.columns[0]:set_f32(i, [float](values[i]))
+        else c.columns[0]:set_f64(i, values[i]) end
+    end
     var selection : uint32[6]
     for i = 0, 6 do selection[i] = 5 - i end
     c:set_selection(&(selection[0]), 6)
     var op : sort.PhysicalSort
     op:init(8, 0, asc)
     op:sink(&c)
-    op:execute_sort()
+    if insertion then op:insertion_sort(0, 5) else op:execute_sort() end
     op:emit_selection(&c)
     var expected : uint32[6]
     if asc then
@@ -329,16 +330,18 @@ local terra check_fractional_sort(asc: bool): bool
     return ok
 end
 
-local terra check_fractional_window(fn: int32): bool
+local terra check_fractional_window(fn: int32, tid: int32): bool
     var c : DataChunk
     var dt : types.DataType[2]
-    dt[0] = types.make_type(types.DOUBLE, 0)
+    dt[0] = types.make_type(tid, 0)
     dt[1] = types.make_type(types.INT64, 0)
     c:init(2, &(dt[0]), 8)
-    c.columns[0]:set_f64(0, 1.1)
-    c.columns[0]:set_f64(1, 1.9)
-    c.columns[0]:set_f64(2, 1.9)
-    c.columns[0]:set_f64(3, 2.0)
+    var vals : double[4]
+    vals[0]=1.1; vals[1]=1.9; vals[2]=1.9; vals[3]=2.0
+    for i = 0, 4 do
+        if tid == types.FLOAT then c.columns[0]:set_f32(i, [float](vals[i]))
+        else c.columns[0]:set_f64(i, vals[i]) end
+    end
     c.num_rows = 4
     var w : win.PhysicalWindow
     w:init(fn, 0)
@@ -354,9 +357,143 @@ local terra check_fractional_window(fn: int32): bool
     return ok
 end
 
-local asc_ok = check_fractional_sort(true)
-local desc_ok = check_fractional_sort(false)
-local rank_ok = check_fractional_window(win.WIN_RANK)
-local dense_ok = check_fractional_window(win.WIN_DENSE_RANK)
-print("fractional sort/window controls:", asc_ok, desc_ok, rank_ok, dense_ok)
-assert(asc_ok and desc_ok and rank_ok and dense_ok, "fractional native ordering or peer groups were truncated")
+
+for _, tid in ipairs({types.FLOAT, types.DOUBLE}) do
+    for _, asc in ipairs({true, false}) do
+        for _, insertion in ipairs({true, false}) do
+            assert(check_fractional_sort(asc, tid, insertion), "fractional native sort mismatch")
+        end
+    end
+    assert(check_fractional_window(win.WIN_RANK, tid), "fractional native rank mismatch")
+    assert(check_fractional_window(win.WIN_DENSE_RANK, tid), "fractional native dense rank mismatch")
+end
+
+-- Test non-finite floating order and signed zero equality in the physical
+-- sort rather than depending on the implementation's comparator directly.
+local terra check_special_sort(asc: bool, first: bool, tid: int32): bool
+    var c : DataChunk
+    var dt : types.DataType[1]
+    dt[0] = types.make_type(tid, 0)
+    c:init(1, &(dt[0]), 8)
+    var zero : double = 0.0
+    var nan = zero / zero
+    var inf = 1.0 / zero
+    var values : double[8]
+    values[0]=nan; values[1]=-inf; values[2]=-zero; values[3]=zero
+    values[4]=inf; values[5]=nan; values[6]=99.0; values[7]=-1.0
+    var selection : uint32[8]
+    for i = 0, 8 do
+        if tid == types.FLOAT then c.columns[0]:set_f32(i, [float](values[i]))
+        else c.columns[0]:set_f64(i, values[i]) end
+        selection[i] = 7 - i
+    end
+    c.columns[0]:set_null(6)
+    c:set_selection(&(selection[0]), 8)
+    var op : sort.PhysicalSort
+    op:init(8, 0, asc)
+    op:set_nulls_first(first)
+    op:sink(&c)
+    op:execute_sort()
+    op:emit_selection(&c)
+
+    var expected : uint32[8]
+    var start : uint32 = 0
+    var null_index : uint32 = 7
+    if first then start = 1; null_index = 0 end
+    if asc then
+        expected[start]=1; expected[start+1]=7; expected[start+2]=3
+        expected[start+3]=2; expected[start+4]=4
+    else
+        expected[start]=4; expected[start+1]=3; expected[start+2]=2
+        expected[start+3]=7; expected[start+4]=1
+    end
+    expected[start+5]=5; expected[start+6]=0
+    expected[null_index]=6
+    var ok = c.num_rows == 8
+    for i = 0, 8 do
+        if c:get_row_index(i) ~= expected[i] then ok = false end
+    end
+    op:destroy()
+    c:destroy()
+    return ok
+end
+
+local terra check_special_window(fn: int32, tid: int32): bool
+    var c : DataChunk
+    var dt : types.DataType[2]
+    dt[0] = types.make_type(tid, 0)
+    dt[1] = types.make_type(types.INT64, 0)
+    c:init(2, &(dt[0]), 4)
+    var zero : double = 0.0
+    var nan = zero / zero
+    var inf = 1.0 / zero
+    var first : double[4]
+    first[0]=-inf; first[1]=-zero; first[2]=zero; first[3]=inf
+    var second : double[4]
+    second[0]=nan; second[1]=nan; second[2]=9.0; second[3]=-9.0
+    var expected : int64[8]
+    expected[0]=1; expected[1]=2; expected[2]=2
+    if fn == win.WIN_RANK then
+        expected[3]=4; expected[4]=5; expected[5]=5; expected[6]=7; expected[7]=7
+    else
+        expected[3]=3; expected[4]=4; expected[5]=4; expected[6]=5; expected[7]=5
+    end
+    var w : win.PhysicalWindow
+    w:init(fn, 0)
+    var ok = true
+    for i = 0, 4 do
+        if tid == types.FLOAT then c.columns[0]:set_f32(i, [float](first[i]))
+        else c.columns[0]:set_f64(i, first[i]) end
+    end
+    c.num_rows=4; w:execute(&c, 1)
+    for i = 0, 4 do
+        if c.columns[1]:get_i64(i) ~= expected[i] then ok=false end
+    end
+    c:reset()
+    for i = 0, 4 do
+        if tid == types.FLOAT then c.columns[0]:set_f32(i, [float](second[i]))
+        else c.columns[0]:set_f64(i, second[i]) end
+    end
+    c.columns[0]:set_null(2); c.columns[0]:set_null(3)
+    c.num_rows=4; w:execute(&c, 1)
+    for i = 0, 4 do
+        if c.columns[1]:get_i64(i) ~= expected[i+4] then ok=false end
+    end
+    c:destroy()
+    return ok
+end
+
+for _, tid in ipairs({types.FLOAT, types.DOUBLE}) do
+    for _, asc in ipairs({true, false}) do
+        for _, first in ipairs({true, false}) do
+            assert(check_special_sort(asc, first, tid), "floating special-value ordering mismatch")
+        end
+    end
+    assert(check_special_window(win.WIN_RANK, tid), "floating special-value rank mismatch")
+    assert(check_special_window(win.WIN_DENSE_RANK, tid), "floating special-value dense rank mismatch")
+end
+
+-- Adjacent integers above the binary64 exact-integer range must stay
+-- distinct; typed floating support must not turn integer sort into f64 sort.
+local terra check_large_integer_order(): bool
+    var c : DataChunk
+    var dt : types.DataType[2]
+    dt[0]=types.make_type(types.INT64, 0)
+    dt[1]=types.make_type(types.INT64, 0)
+    c:init(2, &(dt[0]), 8)
+    var base : int64 = 9007199254740992LL
+    c.columns[0]:set_i64(0, base+1)
+    c.columns[0]:set_i64(1, base)
+    c.columns[0]:set_i64(2, base+2)
+    c.num_rows=3
+    var op : sort.PhysicalSort
+    op:init(8, 0, true); op:sink(&c); op:execute_sort(); op:emit_selection(&c)
+    var w : win.PhysicalWindow
+    w:init(win.WIN_RANK, 0); w:execute(&c, 1)
+    var ok = c:get_row_index(0)==1 and c:get_row_index(1)==0 and c:get_row_index(2)==2 and
+        c.columns[1]:get_i64(1)==1 and c.columns[1]:get_i64(0)==2 and c.columns[1]:get_i64(2)==3
+    op:destroy(); c:destroy()
+    return ok
+end
+assert(check_large_integer_order(), "signed integer precision above 2^53 was lost")
+print("PASS: 25 typed native sort and window cases including fractional keys, NaN peers, nulls, infinities, signed zero and exact integers")
