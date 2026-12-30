@@ -704,3 +704,56 @@ local terra check_boolean_width(asc: bool): bool
 end
 assert(check_boolean_width(true) and check_boolean_width(false), "boolean native width order or peer mismatch")
 print("PASS: 22 native scalar-width sort and rank cases covering signed, unsigned, boolean and temporal keys")
+
+-- Exercise the real native statement ABI over a populated single morsel.
+-- Interleaved prepared statements must not mutate the table selection.
+local api = require("src.c_api/quarry_c")
+local terra check_statement_order(): bool
+    var db=api.quarry_open(":memory:")
+    if db == nil then return false end
+    if api.quarry_exec(db, "CREATE TABLE sample (id BIGINT, a BIGINT, b DOUBLE);") ~= 0 then
+        api.quarry_close(db); return false
+    end
+    var t=db.catalog:get_table("sample")
+    if t == nil then api.quarry_close(db); return false end
+    var c=t:new_chunk()
+    var av : int64[6]
+    av[0]=2; av[1]=1; av[2]=1; av[3]=2; av[4]=1; av[5]=9
+    var bv : double[6]
+    bv[0]=1.1; bv[1]=2.1; bv[2]=2.2; bv[3]=3.0; bv[4]=2.2; bv[5]=9.0
+    for i=0,6 do
+        c.columns[0]:set_i64(i,[int64](i))
+        c.columns[1]:set_i64(i,av[i])
+        c.columns[2]:set_f64(i,bv[i])
+    end
+    c.columns[1]:set_null(5)
+    c.num_rows=6
+    t.total_rows=6
+    var first=api.quarry_prepare(db,"SELECT * FROM sample ORDER BY a ASC, b DESC LIMIT 4 OFFSET 1;")
+    var second=api.quarry_prepare(db,"SELECT id FROM sample ORDER BY b ASC;")
+    var scan=api.quarry_prepare(db,"SELECT * FROM sample;")
+    var ok=true
+    if first == nil or second == nil or scan == nil then ok=false
+    else
+        var expected : int64[4]
+        expected[0]=4; expected[1]=1; expected[2]=3; expected[3]=0
+        var ascending : int64[6]
+        ascending[0]=0; ascending[1]=1; ascending[2]=2
+        ascending[3]=4; ascending[4]=3; ascending[5]=5
+        for i=0,6 do
+            if i < 4 then
+                if api.quarry_step(first) ~= 100 or api.quarry_column_int64(first,0) ~= expected[i] then ok=false end
+            end
+            if api.quarry_step(second) ~= 100 or api.quarry_column_int64(second,0) ~= ascending[i] then ok=false end
+            if api.quarry_step(scan) ~= 100 or api.quarry_column_int64(scan,0) ~= [int64](i) then ok=false end
+        end
+        if api.quarry_column_count(first) ~= 3 or api.quarry_column_count(second) ~= 1 then ok=false end
+        if api.quarry_step(first) ~= 101 or api.quarry_step(second) ~= 101 or api.quarry_step(scan) ~= 101 then ok=false end
+    end
+    api.quarry_finalize(first); api.quarry_finalize(second); api.quarry_finalize(scan)
+    if c.has_selection or c.num_rows ~= 6 then ok=false end
+    api.quarry_close(db)
+    return ok
+end
+assert(check_statement_order(), "native statement ORDER BY, projection, LIMIT or cursor isolation failed")
+print("PASS: native prepared statements honor stable composite ORDER BY, LIMIT/OFFSET, projection and independent cursors")
