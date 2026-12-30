@@ -144,3 +144,100 @@ for _, n in ipairs({0, 1, 2, 3, 15, 16, 17, 63, 64, 65, 2047, 2048, 2049, 4097})
     end
 end
 print("PASS: 84 native stable merge cases, including reverse selection, duplicate keys, odd runs and bounded comparison count")
+
+-- Each null is a peer of every other null regardless of stale payload.
+-- The zero-key peer group crosses a chunk boundary, as can happen when
+-- a sorted stream is sliced into morsels before window evaluation.
+local terra check_window_peers(fn: int32, payload_a: int64, payload_b: int64): bool
+    var c : DataChunk
+    var dt : types.DataType[2]
+    dt[0] = types.make_type(types.INT64, 0)
+    dt[1] = types.make_type(types.INT64, 0)
+    c:init(2, &(dt[0]), 8)
+    var select_rows : uint32[3]
+    select_rows[0] = 6; select_rows[1] = 1; select_rows[2] = 4
+    var w : win.PhysicalWindow
+    w:init(fn, 0)
+    var expected : int64[6]
+    if fn == win.WIN_RANK then
+        expected[0]=1; expected[1]=1; expected[2]=3
+        expected[3]=3; expected[4]=5; expected[5]=5
+    elseif fn == win.WIN_DENSE_RANK then
+        expected[0]=1; expected[1]=1; expected[2]=2
+        expected[3]=2; expected[4]=3; expected[5]=3
+    else
+        for i = 0, 6 do expected[i] = [int64](i+1) end
+    end
+
+    c.columns[0]:set_i64(6, -2)
+    c.columns[0]:set_i64(1, -2)
+    c.columns[0]:set_i64(4, 0)
+    c:set_selection(&(select_rows[0]), 3)
+    w:execute(&c, 1)
+    var ok = true
+    for i = 0, 3 do
+        if c.columns[1]:get_i64(select_rows[i]) ~= expected[i] then ok = false end
+    end
+    c:reset()
+    c.columns[0]:set_i64(6, 0)
+    c.columns[0]:set_i64(1, payload_a)
+    c.columns[0]:set_null(1)
+    c.columns[0]:set_i64(4, payload_b)
+    c.columns[0]:set_null(4)
+    c:set_selection(&(select_rows[0]), 3)
+    w:execute(&c, 1)
+    for i = 0, 3 do
+        if c.columns[1]:get_i64(select_rows[i]) ~= expected[i+3] then ok = false end
+    end
+    c:destroy()
+    return ok
+end
+
+for _, payloads in ipairs({{7,9}, {0,0}, {0,7}, {-2,-2}}) do
+    assert(check_window_peers(win.WIN_ROW_NUMBER, payloads[1], payloads[2]), "ROW_NUMBER across selected chunks failed")
+    assert(check_window_peers(win.WIN_RANK, payloads[1], payloads[2]), "RANK null peers across selected chunks failed")
+    assert(check_window_peers(win.WIN_DENSE_RANK, payloads[1], payloads[2]), "DENSE_RANK null peers across selected chunks failed")
+end
+
+-- NULLS FIRST order, with zero stored below the null bitmap and
+-- a genuine zero starting the next chunk. The null/valid boundary
+-- must split peer groups despite identical underlying values.
+local terra check_null_first(fn: int32): bool
+    var c : DataChunk
+    var dt : types.DataType[2]
+    dt[0] = types.make_type(types.INT64, 0)
+    dt[1] = types.make_type(types.INT64, 0)
+    c:init(2, &(dt[0]), 4)
+    var w : win.PhysicalWindow
+    w:init(fn, 0)
+    c.columns[0]:set_i64(0, 0)
+    c.columns[0]:set_null(0)
+    c.columns[0]:set_i64(1, 7)
+    c.columns[0]:set_null(1)
+    c.num_rows = 2
+    w:execute(&c, 1)
+    var ok = c.columns[1]:get_i64(0) == 1
+    if fn == win.WIN_ROW_NUMBER then
+        ok = ok and c.columns[1]:get_i64(1) == 2
+    else
+        ok = ok and c.columns[1]:get_i64(1) == 1
+    end
+    c:reset()
+    c.columns[0]:set_i64(0, 0)
+    c.columns[0]:set_i64(1, 0)
+    c.num_rows = 2
+    w:execute(&c, 1)
+    if fn == win.WIN_ROW_NUMBER then
+        ok = ok and c.columns[1]:get_i64(0) == 3 and c.columns[1]:get_i64(1) == 4
+    elseif fn == win.WIN_RANK then
+        ok = ok and c.columns[1]:get_i64(0) == 3 and c.columns[1]:get_i64(1) == 3
+    else
+        ok = ok and c.columns[1]:get_i64(0) == 2 and c.columns[1]:get_i64(1) == 2
+    end
+    c:destroy()
+    return ok
+end
+for _, fn in ipairs({win.WIN_ROW_NUMBER, win.WIN_RANK, win.WIN_DENSE_RANK}) do
+    assert(check_null_first(fn), "NULLS FIRST peer-state failure")
+end
+print("PASS: 15 native window cases across selected chunks and NULLS FIRST/LAST streams")

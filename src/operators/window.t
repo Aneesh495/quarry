@@ -19,6 +19,7 @@ struct PhysicalWindow {
     current_rank: uint64,
     current_dense_rank: uint64,
     prev_val: int64,
+    prev_null: bool,
     has_prev: bool
 }
 
@@ -29,6 +30,7 @@ terra PhysicalWindow:init(func: int32, order_col: uint32)
     self.current_rank = 1
     self.current_dense_rank = 1
     self.prev_val = 0
+    self.prev_null = false
     self.has_prev = false
 end
 
@@ -42,19 +44,21 @@ terra PhysicalWindow:execute(c: &DataChunk, out_col_idx: uint32)
 
     for i = 0, n do
         var phys_idx = c:get_row_index(i)
-        var val = ord_col:get_i64(phys_idx)
+        var is_null = ord_col:is_null(phys_idx)
+        var val : int64 = 0
+        if not is_null then val = ord_col:get_i64(phys_idx) end
         self.current_row = self.current_row + 1
 
         if not self.has_prev then
-            self.prev_val = val
             self.has_prev = true
             self.current_rank = 1
             self.current_dense_rank = 1
-        elseif val ~= self.prev_val then
+        elseif is_null ~= self.prev_null or (not is_null and val ~= self.prev_val) then
             self.current_rank = self.current_row
             self.current_dense_rank = self.current_dense_rank + 1
-            self.prev_val = val
         end
+        self.prev_val = val
+        self.prev_null = is_null
 
         if self.win_func == win.WIN_ROW_NUMBER then
             out_col:set_i64(phys_idx, [int64](self.current_row))
