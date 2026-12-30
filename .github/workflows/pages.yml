@@ -3,33 +3,87 @@ name: Deploy GitHub Pages
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: pages
+  group: pages-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      artifact_name: ${{ steps.site.outputs.artifact_name }}
+      report_sha: ${{ steps.site.outputs.sha }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
       - name: Prepare static site
+        id: site
         run: |
+          set -euo pipefail
           mkdir -p _site
           cp -a web/. _site/
+          test -s _site/index.html
+          echo "artifact_name=quarry-pages-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+          echo "sha=$(sha256sum _site/index.html | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-pages-artifact@v3
+        id: upload
         with:
+          name: ${{ steps.site.outputs.artifact_name }}
           path: _site
-      - name: Deploy
+      - name: Verify uniquely named upload
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact_id }}
+          ARTIFACT_NAME: ${{ steps.site.outputs.artifact_name }}
+        run: |
+          test -n "$ARTIFACT_ID"
+          test "$ARTIFACT_NAME" = "quarry-pages-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          echo "Verified Pages artifact $ARTIFACT_NAME (id $ARTIFACT_ID)"
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy exact build artifact
         id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: ${{ needs.build.outputs.artifact_name }}
+      - name: Verify exact public index
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+          EXPECTED_SHA: ${{ needs.build.outputs.report_sha }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, time, urllib.request
+          base = os.environ["PAGE_URL"].rstrip("/")
+          expected = os.environ["EXPECTED_SHA"]
+          for _ in range(12):
+              try:
+                  data = urllib.request.urlopen(base + "/?revision=" + expected[:16], timeout=10).read()
+                  if hashlib.sha256(data).hexdigest() == expected:
+                      print("Exact public Quarry index verified")
+                      break
+              except OSError:
+                  pass
+              time.sleep(3)
+          else:
+              raise SystemExit("Deployed index differs from the staged artifact")
+          PY
