@@ -196,6 +196,10 @@ terra Parser:parse_select() : &Statement
     -- Parse projections (comma-separated list of expressions)
     var proj_count : uint32 = 0
     while true do
+        if proj_count >= 32 then
+            self:set_error("Too many projections")
+            return nil
+        end
         var expr = self:parse_expression(PRECEDENCE_NONE)
         if expr == nil then return nil end
 
@@ -303,7 +307,12 @@ terra Parser:parse_select() : &Statement
         end
         var ob_count : uint32 = 0
         while true do
+            if ob_count >= 16 then
+                self:set_error("Too many ORDER BY keys")
+                return nil
+            end
             var o_expr = self:parse_expression(PRECEDENCE_NONE)
+            if o_expr == nil then return nil end
             sel.order_by[ob_count] = o_expr
             sel.order_asc[ob_count] = true -- default ascending
             if self:match_token(token.TOKEN_DESC) then
