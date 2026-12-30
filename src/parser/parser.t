@@ -320,6 +320,23 @@ terra Parser:parse_select() : &Statement
             else
                 self:match_token(token.TOKEN_ASC)
             end
+            -- NULLS FIRST/LAST are contextual words in ORDER BY only.
+            sel.order_nulls_first[ob_count] = false
+            if self:check(token.TOKEN_IDENTIFIER) and
+               self.lex:match_keyword(&(self.curr.lexeme[0]), "NULLS") then
+                self:advance()
+                if not self:check(token.TOKEN_IDENTIFIER) then
+                    self:set_error("Expected FIRST or LAST after NULLS")
+                    return nil
+                end
+                if self.lex:match_keyword(&(self.curr.lexeme[0]), "FIRST") then
+                    sel.order_nulls_first[ob_count] = true
+                elseif not self.lex:match_keyword(&(self.curr.lexeme[0]), "LAST") then
+                    self:set_error("Expected FIRST or LAST after NULLS")
+                    return nil
+                end
+                self:advance()
+            end
             ob_count = ob_count + 1
             if not self:match_token(token.TOKEN_COMMA) then break end
         end

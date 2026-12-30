@@ -757,6 +757,24 @@ local terra check_statement_order(): bool
     var computed=api.quarry_prepare(db,"SELECT * FROM sample ORDER BY b + 1;")
     if missing ~= nil or unsupported ~= nil or computed ~= nil then ok=false end
     api.quarry_finalize(missing); api.quarry_finalize(unsupported); api.quarry_finalize(computed)
+    c.columns[2]:set_null(1)
+    var nullfirst=api.quarry_prepare(db,"SELECT id FROM sample ORDER BY a ASC NULLS FIRST, b DESC NULLS LAST;")
+    var secondary=api.quarry_prepare(db,"SELECT id FROM sample ORDER BY a ASC NULLS LAST, b DESC NULLS FIRST;")
+    var badnull=api.quarry_prepare(db,"SELECT id FROM sample ORDER BY a NULLS INVALID;")
+    if nullfirst == nil or secondary == nil or badnull ~= nil then ok=false
+    else
+        var expected_first : int64[6]
+        expected_first[0]=5; expected_first[1]=2; expected_first[2]=4
+        expected_first[3]=1; expected_first[4]=3; expected_first[5]=0
+        var expected_secondary : int64[6]
+        expected_secondary[0]=1; expected_secondary[1]=2; expected_secondary[2]=4
+        expected_secondary[3]=3; expected_secondary[4]=0; expected_secondary[5]=5
+        for i=0,6 do
+            if api.quarry_step(nullfirst) ~= 100 or api.quarry_column_int64(nullfirst,0) ~= expected_first[i] then ok=false end
+            if api.quarry_step(secondary) ~= 100 or api.quarry_column_int64(secondary,0) ~= expected_secondary[i] then ok=false end
+        end
+    end
+    api.quarry_finalize(nullfirst); api.quarry_finalize(secondary); api.quarry_finalize(badnull)
     var another=t:new_chunk()
     another.columns[0]:set_i64(0,6)
     another.columns[1]:set_i64(0,0)
