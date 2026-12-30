@@ -569,3 +569,51 @@ for _, tid in ipairs({types.INT64, types.DOUBLE}) do
     end
 end
 print("PASS: six native partitioned-window cases over grouped selected chunks, fractional and NULL partition keys")
+
+
+-- The UINT64 scalar order must respect the unsigned high bit instead of
+-- reinterpreting it as a negative signed integer.
+local terra check_unsigned_sort_rank(asc: bool): bool
+    var c : DataChunk
+    var dt : types.DataType[2]
+    dt[0]=types.make_type(types.UINT64, 0)
+    dt[1]=types.make_type(types.INT64, 0)
+    c:init(2, &(dt[0]), 8)
+    var values = [&uint64](c.columns[0].raw_data)
+    values[0]=0x8000000000000000ULL
+    values[1]=0ULL
+    values[2]=0xFFFFFFFFFFFFFFFFULL
+    values[3]=0x7FFFFFFFFFFFFFFFULL
+    values[4]=0x8000000000000000ULL
+    values[5]=99ULL; c.columns[0]:set_null(5)
+    var selection : uint32[6]
+    for i = 0, 6 do selection[i]=5-i end
+    c:set_selection(&(selection[0]), 6)
+    var op : sort.PhysicalSort
+    op:init(8, 0, asc); op:sink(&c); op:execute_sort(); op:emit_selection(&c)
+    var w : win.PhysicalWindow
+    w:init(win.WIN_RANK, 0); w:execute(&c, 1)
+    var expected : uint32[6]
+    var ranks : int64[6]
+    if asc then
+        expected[0]=1; expected[1]=3; expected[2]=4; expected[3]=0; expected[4]=2
+        ranks[0]=1; ranks[1]=2; ranks[2]=3; ranks[3]=3; ranks[4]=5
+    else
+        expected[0]=2; expected[1]=4; expected[2]=0; expected[3]=3; expected[4]=1
+        ranks[0]=1; ranks[1]=2; ranks[2]=2; ranks[3]=4; ranks[4]=5
+    end
+    expected[5]=5; ranks[5]=6
+    var ok = c.num_rows == 6
+    for i = 0, 6 do
+        if c:get_row_index(i) ~= expected[i] or c.columns[1]:get_i64(expected[i]) ~= ranks[i] then
+            ok=false
+        end
+    end
+    op:destroy(); c:destroy()
+    return ok
+end
+
+local ua=check_unsigned_sort_rank(true)
+local ud=check_unsigned_sort_rank(false)
+print("unsigned high-bit native sort/rank controls:", ua, ud)
+assert(ua and ud, "UINT64 ordering used signed reinterpretation")
