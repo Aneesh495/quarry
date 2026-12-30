@@ -69,7 +69,78 @@ terra run_sort_tests() : int
     return 0
 end
 
+-- The source selection is intentionally reversed. Equal keys must retain
+-- that logical input order, not be sorted by physical index.
+local terra check_merge_case(n: uint32, asc: bool, pattern: uint32): bool
+    var c : DataChunk
+    var dt : types.DataType[1]
+    dt[0] = types.make_type(types.INT64, 0)
+    c:init(1, &(dt[0]), 4097)
+    var selection : uint32[4097]
+    var seen : bool[4097]
+    for i = 0, n do
+        var k = [int64](i)
+        if pattern == 1 then k = [int64](i % 17) - 8 end
+        if pattern == 2 then k = 5 end
+        c.columns[0]:set_i64(i, k)
+        selection[i] = n - i - 1
+        seen[i] = false
+    end
+    c:set_selection(&(selection[0]), n)
+
+    var op : sort.PhysicalSort
+    op:init(4097, 0, asc)
+    op:sink(&c)
+    op:execute_sort()
+    op:emit_selection(&c)
+    var ok = c.num_rows == n and c.has_selection
+    var last_index : uint32 = 0
+    var last_key : int64 = 0
+    for i = 0, n do
+        var index = c:get_row_index(i)
+        if index >= n then
+            ok = false
+            break
+        end
+        if seen[index] then ok = false end
+        seen[index] = true
+        var key = c.columns[0]:get_i64(index)
+        if i > 0 then
+            if asc and last_key > key then ok = false end
+            if not asc and last_key < key then ok = false end
+            if last_key == key and last_index < index then ok = false end
+        end
+        last_key = key
+        last_index = index
+    end
+    -- Check the actual native comparison count against n ceil(log2(n)).
+    var levels : uint64 = 0
+    var width : uint64 = 1
+    while width < [uint64](n) do
+        levels = levels + 1
+        width = width * 2
+    end
+    if op.comparison_count > [uint64](n) * levels then ok = false end
+    if n > 1 and op.comparison_count == 0 then ok = false end
+    if n == 4097 and asc and pattern == 0 then
+        C.printf("Reverse input, 4097 rows: %llu merge key comparisons\n", op.comparison_count)
+    end
+    op:destroy()
+    c:destroy()
+    return ok
+end
+
 local code = run_sort_tests()
 if code ~= 0 then
     os.exit(1)
 end
+
+for _, n in ipairs({0, 1, 2, 3, 15, 16, 17, 63, 64, 65, 2047, 2048, 2049, 4097}) do
+    for _, asc in ipairs({true, false}) do
+        for pattern = 0, 2 do
+            assert(check_merge_case(n, asc, pattern),
+                "stable merge failure: n=" .. n .. " asc=" .. tostring(asc) .. " pattern=" .. pattern)
+        end
+    end
+end
+print("PASS: 84 native stable merge cases, including reverse selection, duplicate keys, odd runs and bounded comparison count")
