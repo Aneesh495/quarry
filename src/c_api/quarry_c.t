@@ -23,6 +23,7 @@ local sort = require("src.operators/sort")
 local Table = tbl.Table
 local Catalog = cat.Catalog
 local DataChunk = chunk.DataChunk
+local OrderedRow = sort.OrderedRow
 
 local c_api = {}
 
@@ -38,7 +39,7 @@ struct quarry_stmt {
     total_rows: uint32,
     num_columns: uint32,
     is_completed: bool,
-    row_order: &uint32,
+    row_order: &OrderedRow,
     order_offset: uint32,
     column_indices: uint32[64]
 }
@@ -81,7 +82,7 @@ end
 
 
 -- The native prepared-statement ordered path is intentionally bounded to a
--- plain single-chunk scan with direct projected columns. Do not silently
+-- plain multi-chunk scan with direct projected columns. Do not silently
 -- return an unordered or incomplete result for a query outside this scope.
 terra bind_column(t: &Table, sel: &ast.SelectStmt, expr: &ast.ExprNode): int32
     if expr == nil or expr.expr_type ~= ast.EXPR_COLUMN_REF then return -1 end
@@ -92,7 +93,7 @@ terra bind_column(t: &Table, sel: &ast.SelectStmt, expr: &ast.ExprNode): int32
 end
 
 terra bind_ordered_statement(s: &quarry_stmt, t: &Table, sel: &ast.SelectStmt): bool
-    if t.num_chunks > 1 or sel.has_join or sel.where_clause ~= nil or
+    if sel.has_join or sel.where_clause ~= nil or
        sel.num_group_by > 0 or sel.having_clause ~= nil then return false end
     if sel.num_order_by == 0 or sel.num_order_by > 16 or
        sel.num_projections == 0 or sel.num_projections > 32 then return false end
@@ -120,29 +121,35 @@ terra bind_ordered_statement(s: &quarry_stmt, t: &Table, sel: &ast.SelectStmt): 
         end
     end
 
-    var n=s.total_rows
-    if n == 0 then return true end
-    s.row_order=[&uint32](C.malloc([uint64](n)*sizeof(uint32)))
-    if s.row_order == nil then return false end
-    for i=0,n do s.row_order[i]=s.active_chunk:get_row_index(i) end
-    -- Stable least-significant-key first passes implement lexicographic
-    -- ordering and preserve encounter order for complete peer tuples.
-    var k=[int32](sel.num_order_by)-1
-    while k >= 0 do
-        var op : sort.PhysicalSort
-        op:init(n,key_indices[k],sel.order_asc[k])
-        if op.row_indices == nil or op.keys == nil then
-            op:destroy()
-            C.free(s.row_order); s.row_order=nil
-            return false
-        end
-        op:sink_indices(s.active_chunk,s.row_order,n)
-        op:set_nulls_first(sel.order_nulls_first[k])
-        op:execute_sort()
-        C.memcpy(s.row_order,op.row_indices,[uint64](n)*sizeof(uint32))
-        op:destroy()
-        k=k-1
+    -- Count selected rows from actual chunks, not the table's cached
+    -- physical total. Empty morsels do not reset encounter order.
+    var total : uint64=0
+    for block=0,t.num_chunks do
+        var c=t:get_chunk(block)
+        if c == nil or c.num_rows > c.capacity or c.num_columns ~= t.num_columns then return false end
+        total=total+[uint64](c.num_rows)
+        if total > 0xFFFFFFFFULL then return false end
     end
+    var n=[uint32](total)
+    s.total_rows=n
+    s.is_completed=n == 0
+    if n == 0 then return true end
+    s.row_order=[&OrderedRow](C.malloc(total*sizeof(OrderedRow)))
+    if s.row_order == nil then return false end
+    var cursor : uint64=0
+    for block=0,t.num_chunks do
+        var c=t:get_chunk(block)
+        if c.has_selection and c.selection_vector == nil then return false end
+        for i=0,c.num_rows do
+            var physical=c:get_row_index(i)
+            if physical >= c.capacity then return false end
+            s.row_order[cursor].source=c
+            s.row_order[cursor].physical=physical
+            cursor=cursor+1
+        end
+    end
+    if not sort.sort_ordered_rows(s.row_order,n,&(key_indices[0]),&(sel.order_asc[0]),
+                                 &(sel.order_nulls_first[0]),sel.num_order_by) then return false end
     if sel.offset_val > 0 then
         if sel.offset_val >= [int64](n) then s.order_offset=n
         else s.order_offset=[uint32](sel.offset_val) end
@@ -155,10 +162,13 @@ terra bind_ordered_statement(s: &quarry_stmt, t: &Table, sel: &ast.SelectStmt): 
     return true
 end
 
-terra statement_row(s: &quarry_stmt): uint32
+terra statement_row(s: &quarry_stmt): OrderedRow
     var row=s.current_row-1
     if s.row_order ~= nil then return s.row_order[row+s.order_offset] end
-    return s.active_chunk:get_row_index(row)
+    var ref : OrderedRow
+    ref.source=s.active_chunk
+    ref.physical=s.active_chunk:get_row_index(row)
+    return ref
 end
 
 terra quarry_prepare(db: &quarry_db, sql: &int8) : &quarry_stmt
@@ -228,26 +238,26 @@ end
 
 terra quarry_column_int64(stmt: &quarry_stmt, col_idx: int32) : int64
     if stmt == nil or stmt.active_chunk == nil or stmt.current_row == 0 or stmt.is_completed or col_idx < 0 or [uint32](col_idx) >= stmt.num_columns then return 0 end
-    var phys_idx = statement_row(stmt)
-    return stmt.active_chunk.columns[stmt.column_indices[col_idx]]:get_i64(phys_idx)
+    var ref = statement_row(stmt)
+    return ref.source.columns[stmt.column_indices[col_idx]]:get_i64(ref.physical)
 end
 
 terra quarry_column_double(stmt: &quarry_stmt, col_idx: int32) : double
     if stmt == nil or stmt.active_chunk == nil or stmt.current_row == 0 or stmt.is_completed or col_idx < 0 or [uint32](col_idx) >= stmt.num_columns then return 0.0 end
-    var phys_idx = statement_row(stmt)
-    return stmt.active_chunk.columns[stmt.column_indices[col_idx]]:get_f64(phys_idx)
+    var ref = statement_row(stmt)
+    return ref.source.columns[stmt.column_indices[col_idx]]:get_f64(ref.physical)
 end
 
 terra quarry_column_text(stmt: &quarry_stmt, col_idx: int32) : &int8
     if stmt == nil or stmt.active_chunk == nil or stmt.current_row == 0 or stmt.is_completed or col_idx < 0 or [uint32](col_idx) >= stmt.num_columns then return "" end
-    var phys_idx = statement_row(stmt)
-    return stmt.active_chunk.columns[stmt.column_indices[col_idx]]:get_string(phys_idx)
+    var ref = statement_row(stmt)
+    return ref.source.columns[stmt.column_indices[col_idx]]:get_string(ref.physical)
 end
 
 terra quarry_column_is_null(stmt: &quarry_stmt, col_idx: int32) : int32
     if stmt == nil or stmt.active_chunk == nil or stmt.current_row == 0 or stmt.is_completed or col_idx < 0 or [uint32](col_idx) >= stmt.num_columns then return 1 end
-    var phys_idx = statement_row(stmt)
-    if stmt.active_chunk.columns[stmt.column_indices[col_idx]]:is_null(phys_idx) then
+    var ref = statement_row(stmt)
+    if ref.source.columns[stmt.column_indices[col_idx]]:is_null(ref.physical) then
         return 1
     end
     return 0

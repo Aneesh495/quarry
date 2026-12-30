@@ -293,11 +293,11 @@ This project is licensed under the [MIT License](LICENSE).
 
 ### Native prepared-statement ordering
 
-The native prepared-statement cursor executes simple single-chunk ordered
+The native prepared-statement cursor executes simple multi-chunk ordered
 SELECTs with direct scalar column keys, stable mixed ascending/descending
 ordering, per-key NULLS FIRST/LAST (default LAST), direct column projection, and LIMIT/OFFSET.
-Each cursor owns its row-order vector, so interleaved cursors do not reorder
+Each cursor owns a global vector of chunk and physical-row references, so interleaved cursors do not reorder
 the table. Ordered queries requiring filters, joins, aggregation, computed or
-unsupported key types, or multiple chunks are rejected instead of silently
-returning an unordered or partial result. The older unordered cursor path is
+unsupported key types are rejected instead of silently
+returning an unordered or partial result. Empty and selected morsels are traversed in encounter order; complete peers retain that order. The older unordered cursor path is
 unchanged; this is not a complete SQL execution planner or external sort.
