@@ -295,7 +295,9 @@ This project is licensed under the [MIT License](LICENSE).
 
 The native prepared-statement cursor executes simple multi-chunk ordered
 SELECTs with direct scalar column keys, stable mixed ascending/descending
-ordering, per-key NULLS FIRST/LAST (default LAST), direct column projection, and LIMIT/OFFSET.
+ordering, per-key NULLS FIRST/LAST (default LAST), direct column projection, and LIMIT/OFFSET (including OFFSET without LIMIT).
+Pagination counts are nonnegative signed 64-bit integers; missing, fractional,
+negative, or overflowing counts are rejected.
 Each cursor owns a global vector of chunk and physical-row references, so interleaved cursors do not reorder
 the table. Ordered queries requiring filters, joins, aggregation, computed or
 unsupported key types are rejected instead of silently

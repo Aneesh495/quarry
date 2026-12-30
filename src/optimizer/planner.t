@@ -169,7 +169,7 @@ terra Planner:create_logical_plan(sel: &SelectStmt) : &LogicalOperator
     end
 
     -- 8. LIMIT and OFFSET
-    if sel.limit_val >= 0 then
+    if sel.limit_val >= 0 or sel.offset_val > 0 then
         var limit_op = plan.new_operator(self.arena, plan.LOGICAL_LIMIT)
         limit_op.limit_val = sel.limit_val
         limit_op.offset_val = sel.offset_val
