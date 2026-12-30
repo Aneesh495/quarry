@@ -25,7 +25,7 @@ jobs:
       report_sha: ${{ steps.site.outputs.sha }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/configure-pages@v5
+      - uses: actions/configure-pages@v6
       - name: Prepare static site
         id: site
         run: |
