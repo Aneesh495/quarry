@@ -241,3 +241,55 @@ for _, fn in ipairs({win.WIN_ROW_NUMBER, win.WIN_RANK, win.WIN_DENSE_RANK}) do
     assert(check_null_first(fn), "NULLS FIRST peer-state failure")
 end
 print("PASS: 15 native window cases across selected chunks and NULLS FIRST/LAST streams")
+
+-- NULLS LAST is independent of sort direction and the stale bytes below
+-- the validity bitmap. Reversed selection makes NULL tie stability visible.
+local terra check_null_sort(asc: bool, first: bool, insertion: bool): bool
+    var c : DataChunk
+    var dt : types.DataType[1]
+    dt[0] = types.make_type(types.INT64, 0)
+    c:init(1, &(dt[0]), 8)
+    c.columns[0]:set_i64(0, -99); c.columns[0]:set_null(0)
+    c.columns[0]:set_i64(1, 0)
+    c.columns[0]:set_i64(2, 100); c.columns[0]:set_null(2)
+    c.columns[0]:set_i64(3, -2)
+    c.columns[0]:set_i64(4, 0); c.columns[0]:set_null(4)
+    c.columns[0]:set_i64(5, 8)
+    var sel : uint32[6]
+    for i = 0, 6 do sel[i] = 5 - i end
+    c:set_selection(&(sel[0]), 6)
+    var op : sort.PhysicalSort
+    op:init(8, 0, asc)
+    if first then op:set_nulls_first(true) end
+    op:sink(&c)
+    if insertion then op:insertion_sort(0, 5) else op:execute_sort() end
+    op:emit_selection(&c)
+    var expected : uint32[6]
+    var valid_start : uint32 = 0
+    var null_start : uint32 = 3
+    if first then valid_start = 3; null_start = 0 end
+    if asc then
+        expected[valid_start] = 3; expected[valid_start + 1] = 1; expected[valid_start + 2] = 5
+    else
+        expected[valid_start] = 5; expected[valid_start + 1] = 1; expected[valid_start + 2] = 3
+    end
+    expected[null_start] = 4; expected[null_start + 1] = 2; expected[null_start + 2] = 0
+    var ok = c.num_rows == 6
+    for i = 0, 6 do
+        if c:get_row_index(i) ~= expected[i] then ok = false end
+    end
+    op:destroy()
+    c:destroy()
+    return ok
+end
+
+for _, asc in ipairs({true, false}) do
+    for _, first in ipairs({true, false}) do
+        for _, insertion in ipairs({true, false}) do
+            assert(check_null_sort(asc, first, insertion),
+                "semantic NULL ordering failed: asc=" .. tostring(asc) .. " first=" .. tostring(first) ..
+                " insertion=" .. tostring(insertion))
+        end
+    end
+end
+print("PASS: eight native NULL order cases preserve selection order in merge and insertion paths")

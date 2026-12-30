@@ -10,24 +10,31 @@ local DataChunk = chunk.DataChunk
 
 local sort = {}
 
+struct SortKey {
+    value: int64,
+    is_null: bool
+}
+
 struct PhysicalSort {
     sort_col_idx: uint32,
     is_ascending: bool,
+    nulls_first: bool,
     capacity: uint32,
     count: uint32,
     row_indices: &uint32,
-    keys: &int64,
+    keys: &SortKey,
     comparison_count: uint64
 }
 
 terra PhysicalSort:init(capacity: uint32, sort_col: uint32, is_asc: bool)
     self.sort_col_idx = sort_col
     self.is_ascending = is_asc
+    self.nulls_first = false
     self.capacity = capacity
     self.count = 0
     self.comparison_count = 0
     self.row_indices = [&uint32](alloc.aligned_alloc(capacity * sizeof(uint32), alloc.CACHE_LINE))
-    self.keys = [&int64](alloc.aligned_alloc(capacity * sizeof(int64), alloc.CACHE_LINE))
+    self.keys = [&SortKey](alloc.aligned_alloc(capacity * sizeof(SortKey), alloc.CACHE_LINE))
 end
 
 terra PhysicalSort:destroy()
@@ -44,6 +51,19 @@ terra PhysicalSort:destroy()
     self.comparison_count = 0
 end
 
+-- NULL placement is independent of numeric direction. All NULLs are peers;
+-- no stale payload under the validity bitmap participates in comparison.
+terra PhysicalSort:set_nulls_first(first: bool)
+    self.nulls_first = first
+end
+
+terra PhysicalSort:before_or_equal(a: SortKey, b: SortKey): bool
+    if a.is_null and b.is_null then return true end
+    if a.is_null ~= b.is_null then return a.is_null == self.nulls_first end
+    if self.is_ascending then return a.value <= b.value end
+    return a.value >= b.value
+end
+
 -- Collect rows and sort keys from input chunk
 terra PhysicalSort:sink(input_chunk: &DataChunk)
     var col_ptr = input_chunk:get_column(self.sort_col_idx)
@@ -53,7 +73,10 @@ terra PhysicalSort:sink(input_chunk: &DataChunk)
     for i = 0, n do
         if self.count >= self.capacity then break end
         var phys_idx = input_chunk:get_row_index(i)
-        var k = col_ptr:get_i64(phys_idx)
+        var k : SortKey
+        k.is_null = col_ptr:is_null(phys_idx)
+        k.value = 0
+        if not k.is_null then k.value = col_ptr:get_i64(phys_idx) end
         self.row_indices[self.count] = phys_idx
         self.keys[self.count] = k
         self.count = self.count + 1
@@ -62,7 +85,6 @@ end
 
 -- In-place insertion sort for small arrays or partitions
 terra PhysicalSort:insertion_sort(low: uint32, high: uint32)
-    var asc = self.is_ascending
     for i = low + 1, high + 1 do
         var key_val = self.keys[i]
         var idx_val = self.row_indices[i]
@@ -70,14 +92,7 @@ terra PhysicalSort:insertion_sort(low: uint32, high: uint32)
 
         while j >= [int32](low) do
             self.comparison_count = self.comparison_count + 1
-            var swap = false
-            if asc then
-                swap = (self.keys[j] > key_val)
-            else
-                swap = (self.keys[j] < key_val)
-            end
-
-            if not swap then break end
+            if self:before_or_equal(self.keys[j], key_val) then break end
 
             self.keys[j + 1] = self.keys[j]
             self.row_indices[j + 1] = self.row_indices[j]
@@ -97,7 +112,7 @@ terra PhysicalSort:execute_sort()
     if self.count <= 1 then return end
 
     var n = [uint64](self.count)
-    var temp_keys = [&int64](alloc.aligned_alloc(n * sizeof(int64), alloc.CACHE_LINE))
+    var temp_keys = [&SortKey](alloc.aligned_alloc(n * sizeof(SortKey), alloc.CACHE_LINE))
     var temp_indices = [&uint32](alloc.aligned_alloc(n * sizeof(uint32), alloc.CACHE_LINE))
     if temp_keys == nil or temp_indices == nil then
         alloc.aligned_free(temp_keys)
@@ -127,11 +142,7 @@ terra PhysicalSort:execute_sort()
                     take_left = true
                 elseif left < mid then
                     self.comparison_count = self.comparison_count + 1
-                    if self.is_ascending then
-                        take_left = src_keys[left] <= src_keys[right]
-                    else
-                        take_left = src_keys[left] >= src_keys[right]
-                    end
+                    take_left = self:before_or_equal(src_keys[left], src_keys[right])
                 end
                 var chosen = right
                 if take_left then
@@ -157,7 +168,7 @@ terra PhysicalSort:execute_sort()
     end
 
     if src_keys ~= self.keys then
-        C.memcpy(self.keys, src_keys, n * sizeof(int64))
+        C.memcpy(self.keys, src_keys, n * sizeof(SortKey))
         C.memcpy(self.row_indices, src_indices, n * sizeof(uint32))
     end
     alloc.aligned_free(temp_keys)
