@@ -74,6 +74,33 @@ Pipelines in Quarry are strictly bounded by pipeline breakers:
 - **PhysicalVectorKNN**:
   - Top-K pipeline breaker. Computes SIMD vector distances against candidate embeddings and maintains a bounded sorted array of the top-k nearest neighbors. Emits the final sorted result chunk upon pipeline completion.
 
+### Native stable order and ranking operators
+
+`PhysicalSort` materializes a selection vector for one input chunk. Its
+bottom-up merge passes retain source encounter order on equal keys and
+use linear scratch storage, with insertion sorting as a scratch-allocation
+fallback. Selectable NULL placement is independent of ascending or
+descending numeric direction; the default is NULLS LAST. The shared
+`order_key` module reads scalar keys at their physical storage widths,
+including signed and unsigned integers, Boolean, date/timestamp,
+and FLOAT/DOUBLE. Floating NaNs form one stable peer group after non-NaN
+values in either numeric direction, and signed zeros are peers.
+NULLs are compared only via validity, never by the bytes of an absent key.
+
+`PhysicalWindow` supports ROW_NUMBER, RANK and DENSE_RANK on ordered
+streams. Its native `init_partitioned(func, order_col, partition_col)`
+option assumes contiguous partition groups and ordered keys within each
+group. Peer and partition state persists across selected and empty chunks;
+a true partition change resets row number and rank. The unpartitioned
+`init(func, order_col)` path remains supported.
+
+These are native Terra physical operators, not a claim of general parsed
+SQL ORDER BY / PARTITION BY support, external multi-chunk sorting, string
+or vector ordering, or cross-type SQL coercion. The suite
+`terra tests/test_sort.t` verifies exact rank and selection outcomes,
+including unsigned high bits, fractional and non-finite keys, NULL
+placement, stable peers, chunk boundaries and merge comparison counts.
+
 ### 4. Cache-Conscious Columnar Layout
 
 Memory bandwidth is the primary bottleneck in modern in-memory data processing. Quarry maximizes cache efficiency through:
