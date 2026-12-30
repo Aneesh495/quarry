@@ -244,7 +244,7 @@ print("PASS: 15 native window cases across selected chunks and NULLS FIRST/LAST 
 
 -- NULLS LAST is independent of sort direction and the stale bytes below
 -- the validity bitmap. Reversed selection makes NULL tie stability visible.
-local terra check_null_sort(asc: bool): bool
+local terra check_null_sort(asc: bool, first: bool, insertion: bool): bool
     var c : DataChunk
     var dt : types.DataType[1]
     dt[0] = types.make_type(types.INT64, 0)
@@ -260,16 +260,20 @@ local terra check_null_sort(asc: bool): bool
     c:set_selection(&(sel[0]), 6)
     var op : sort.PhysicalSort
     op:init(8, 0, asc)
+    if first then op:set_nulls_first(true) end
     op:sink(&c)
-    op:execute_sort()
+    if insertion then op:insertion_sort(0, 5) else op:execute_sort() end
     op:emit_selection(&c)
     var expected : uint32[6]
+    var valid_start : uint32 = 0
+    var null_start : uint32 = 3
+    if first then valid_start = 3; null_start = 0 end
     if asc then
-        expected[0] = 3; expected[1] = 1; expected[2] = 5
+        expected[valid_start] = 3; expected[valid_start + 1] = 1; expected[valid_start + 2] = 5
     else
-        expected[0] = 5; expected[1] = 1; expected[2] = 3
+        expected[valid_start] = 5; expected[valid_start + 1] = 1; expected[valid_start + 2] = 3
     end
-    expected[3] = 4; expected[4] = 2; expected[5] = 0
+    expected[null_start] = 4; expected[null_start + 1] = 2; expected[null_start + 2] = 0
     var ok = c.num_rows == 6
     for i = 0, 6 do
         if c:get_row_index(i) ~= expected[i] then ok = false end
@@ -279,6 +283,13 @@ local terra check_null_sort(asc: bool): bool
     return ok
 end
 
-assert(check_null_sort(true), "default NULLS LAST ascending order failed")
-assert(check_null_sort(false), "default NULLS LAST descending order failed")
-print("PASS: default NULLS LAST ordering preserves selected null peers")
+for _, asc in ipairs({true, false}) do
+    for _, first in ipairs({true, false}) do
+        for _, insertion in ipairs({true, false}) do
+            assert(check_null_sort(asc, first, insertion),
+                "semantic NULL ordering failed: asc=" .. tostring(asc) .. " first=" .. tostring(first) ..
+                " insertion=" .. tostring(insertion))
+        end
+    end
+end
+print("PASS: eight native NULL order cases preserve selection order in merge and insertion paths")
