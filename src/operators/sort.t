@@ -5,15 +5,13 @@ local C = require("src.common.c").C
 local alloc = require("src.common.alloc")
 local types = require("src.types.type")
 local chunk = require("src.storage/chunk")
+local ordering = require("src.operators/order_key")
 
 local DataChunk = chunk.DataChunk
 
 local sort = {}
 
-struct SortKey {
-    value: int64,
-    is_null: bool
-}
+local SortKey = ordering.OrderKey
 
 struct PhysicalSort {
     sort_col_idx: uint32,
@@ -58,10 +56,7 @@ terra PhysicalSort:set_nulls_first(first: bool)
 end
 
 terra PhysicalSort:before_or_equal(a: SortKey, b: SortKey): bool
-    if a.is_null and b.is_null then return true end
-    if a.is_null ~= b.is_null then return a.is_null == self.nulls_first end
-    if self.is_ascending then return a.value <= b.value end
-    return a.value >= b.value
+    return ordering.before_or_equal(a, b, self.is_ascending, self.nulls_first)
 end
 
 -- Collect rows and sort keys from input chunk
@@ -73,10 +68,7 @@ terra PhysicalSort:sink(input_chunk: &DataChunk)
     for i = 0, n do
         if self.count >= self.capacity then break end
         var phys_idx = input_chunk:get_row_index(i)
-        var k : SortKey
-        k.is_null = col_ptr:is_null(phys_idx)
-        k.value = 0
-        if not k.is_null then k.value = col_ptr:get_i64(phys_idx) end
+        var k = ordering.load_key(col_ptr, phys_idx)
         self.row_indices[self.count] = phys_idx
         self.keys[self.count] = k
         self.count = self.count + 1
