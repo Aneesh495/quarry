@@ -752,6 +752,20 @@ local terra check_statement_order(): bool
     end
     api.quarry_finalize(first); api.quarry_finalize(second); api.quarry_finalize(scan)
     if c.has_selection or c.num_rows ~= 6 then ok=false end
+    var missing=api.quarry_prepare(db,"SELECT * FROM sample ORDER BY missing;")
+    var unsupported=api.quarry_prepare(db,"SELECT * FROM sample WHERE a > 0 ORDER BY a;")
+    var computed=api.quarry_prepare(db,"SELECT * FROM sample ORDER BY b + 1;")
+    if missing ~= nil or unsupported ~= nil or computed ~= nil then ok=false end
+    api.quarry_finalize(missing); api.quarry_finalize(unsupported); api.quarry_finalize(computed)
+    var another=t:new_chunk()
+    another.columns[0]:set_i64(0,6)
+    another.columns[1]:set_i64(0,0)
+    another.columns[2]:set_f64(0,0.1)
+    another.num_rows=1
+    t.total_rows=7
+    var multi=api.quarry_prepare(db,"SELECT * FROM sample ORDER BY a;")
+    if multi ~= nil then ok=false end
+    api.quarry_finalize(multi)
     api.quarry_close(db)
     return ok
 end

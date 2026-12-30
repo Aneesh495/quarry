@@ -75,6 +75,20 @@ terra PhysicalSort:sink(input_chunk: &DataChunk)
     end
 end
 
+-- Collect a caller-owned sequence of physical row indices without mutating
+-- the input selection. Every row is already validated by the caller.
+terra PhysicalSort:sink_indices(input_chunk: &DataChunk, indices: &uint32, n: uint32)
+    var col_ptr = input_chunk:get_column(self.sort_col_idx)
+    if col_ptr == nil then return end
+    for i=0,n do
+        if self.count >= self.capacity then break end
+        var phys_idx = indices[i]
+        self.row_indices[self.count] = phys_idx
+        self.keys[self.count] = ordering.load_key(col_ptr, phys_idx)
+        self.count = self.count + 1
+    end
+end
+
 -- In-place insertion sort for small arrays or partitions
 terra PhysicalSort:insertion_sort(low: uint32, high: uint32)
     for i = low + 1, high + 1 do
