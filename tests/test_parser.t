@@ -128,3 +128,39 @@ local code = run_parser_tests()
 if code ~= 0 then
     os.exit(1)
 end
+
+-- Pagination must not silently turn a malformed or overflowing count into
+-- an unbounded query. OFFSET without LIMIT remains an explicit page bound.
+local terra check_page_counts(): bool
+    var arena : alloc.Arena
+    arena:init(65536)
+    var p : parser.Parser
+    p:init("SELECT id FROM orders ORDER BY id OFFSET 3;", &arena)
+    var stmt=p:parse()
+    var ok=stmt ~= nil and not p.has_error
+    if ok then
+        if stmt.select_stmt.limit_val ~= -1 or stmt.select_stmt.offset_val ~= 3 then ok=false end
+    end
+    p:init("SELECT id FROM orders ORDER BY id LIMIT 00007 OFFSET 9223372036854775807;", &arena)
+    stmt=p:parse()
+    if stmt == nil or p.has_error then ok=false
+    elseif stmt.select_stmt.limit_val ~= 7 or stmt.select_stmt.offset_val ~= 9223372036854775807LL then ok=false end
+    var invalid : (&int8)[8]
+    invalid[0]="SELECT id FROM orders ORDER BY id LIMIT;"
+    invalid[1]="SELECT id FROM orders ORDER BY id OFFSET;"
+    invalid[2]="SELECT id FROM orders ORDER BY id LIMIT -1;"
+    invalid[3]="SELECT id FROM orders ORDER BY id LIMIT 2.5;"
+    invalid[4]="SELECT id FROM orders ORDER BY id LIMIT 9223372036854775808;"
+    invalid[5]="SELECT id FROM orders ORDER BY id LIMIT 1 OFFSET 18446744073709551616;"
+    invalid[6]="SELECT id FROM orders ORDER BY id LIMIT 1 OFFSET -2;"
+    invalid[7]="SELECT id FROM orders ORDER BY id LIMIT 1 OFFSET 1.5;"
+    for i=0,8 do
+        p:init(invalid[i], &arena)
+        stmt=p:parse()
+        if stmt ~= nil and not p.has_error then ok=false end
+    end
+    arena:destroy()
+    return ok
+end
+assert(check_page_counts(), "native parser failed strict nonnegative pagination counts or standalone OFFSET")
+print("PASS: strict nonnegative signed-64 pagination counts, standalone OFFSET, and eight invalid cases")

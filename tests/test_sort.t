@@ -887,3 +887,74 @@ local terra check_multichunk_order(): bool
 end
 assert(check_multichunk_order(), "native multi-chunk ordered row references lost chunk identity, peers or cursor state")
 print("PASS: global ordered native cursor over five chunks, empty morsels, selected peers, exact integer keys, NaN, NULL and offsets")
+
+-- Full native morsel-boundary acceptance: 4,101 rows require three
+-- real default-sized chunks. The oracle enumerates keys and original
+-- identities directly, without sorting a copy using the engine.
+local terra check_large_ordered_pages(): bool
+    var db=api.quarry_open(":memory:")
+    if db == nil then return false end
+    if api.quarry_exec(db,"CREATE TABLE big (id BIGINT, a BIGINT, b BIGINT, payload VARCHAR);") ~= 0 then
+        api.quarry_close(db); return false
+    end
+    var t=db.catalog:get_table("big")
+    if t == nil then api.quarry_close(db); return false end
+    for i=0,4101 do
+        var c=t:get_or_create_active_chunk()
+        var r=c.num_rows
+        c.columns[0]:set_i64(r,[int64](i))
+        c.columns[1]:set_i64(r,[int64]((i*17)%31))
+        c.columns[2]:set_i64(r,[int64]((i*13)%7))
+        if i%2 == 0 then c.columns[3]:set_string(r,"even")
+        else c.columns[3]:set_string(r,"odd") end
+        c.num_rows=r+1
+        t.total_rows=t.total_rows+1
+    end
+    var full=api.quarry_prepare(db,"SELECT id, payload FROM big ORDER BY a ASC, b DESC;")
+    var slice=api.quarry_prepare(db,"SELECT id FROM big ORDER BY a ASC, b DESC LIMIT 25 OFFSET 2040;")
+    var suffix=api.quarry_prepare(db,"SELECT id FROM big ORDER BY a ASC, b DESC OFFSET 4093;")
+    var zero=api.quarry_prepare(db,"SELECT id FROM big ORDER BY a LIMIT 0;")
+    var beyond=api.quarry_prepare(db,"SELECT id FROM big ORDER BY a OFFSET 9223372036854775807;")
+    var malformed=api.quarry_prepare(db,"SELECT id FROM big ORDER BY a LIMIT;")
+    var overflow=api.quarry_prepare(db,"SELECT id FROM big ORDER BY a LIMIT 9223372036854775808;")
+    var ok=t.num_chunks == 3
+    if full == nil or slice == nil or suffix == nil or zero == nil or beyond == nil or malformed ~= nil or overflow ~= nil then ok=false
+    else
+        if api.quarry_step(zero) ~= 101 or api.quarry_step(beyond) ~= 101 then ok=false end
+        var pos : uint32=0
+        var checksum : int64=0
+        for a=0,31 do
+            for rev=0,7 do
+                var b=6-rev
+                for i=0,4101 do
+                    if (i*17)%31 == a and (i*13)%7 == b then
+                        if api.quarry_step(full) ~= 100 or api.quarry_column_int64(full,0) ~= [int64](i) then ok=false end
+                        var actual=api.quarry_column_text(full,1)
+                        if i%2 == 0 then
+                            if C.strcmp(actual,"even") ~= 0 then ok=false end
+                        else
+                            if C.strcmp(actual,"odd") ~= 0 then ok=false end
+                        end
+                        if pos >= 2040 and pos < 2065 then
+                            if api.quarry_step(slice) ~= 100 or api.quarry_column_int64(slice,0) ~= [int64](i) then ok=false end
+                            checksum=checksum+[int64](i)
+                        end
+                        if pos >= 4093 then
+                            if api.quarry_step(suffix) ~= 100 or api.quarry_column_int64(suffix,0) ~= [int64](i) then ok=false end
+                        end
+                        pos=pos+1
+                    end
+                end
+            end
+        end
+        if pos ~= 4101 or checksum ~= 49571 or
+           api.quarry_step(full) ~= 101 or api.quarry_step(slice) ~= 101 or api.quarry_step(suffix) ~= 101 then ok=false end
+    end
+    api.quarry_finalize(full); api.quarry_finalize(slice); api.quarry_finalize(suffix)
+    api.quarry_finalize(zero); api.quarry_finalize(beyond); api.quarry_finalize(malformed); api.quarry_finalize(overflow)
+    if t:get_chunk(0).has_selection or t:get_chunk(1).has_selection or t:get_chunk(2).has_selection then ok=false end
+    api.quarry_close(db)
+    return ok
+end
+assert(check_large_ordered_pages(), "native ordered pagination failed 4101-row literal oracle across three real chunks")
+print("PASS: 4101 ordered text/integer rows, 25-row middle page, eight-row OFFSET-only suffix, zero and overflowing bounds")
