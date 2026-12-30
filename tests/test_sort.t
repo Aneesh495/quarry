@@ -497,3 +497,75 @@ local terra check_large_integer_order(): bool
 end
 assert(check_large_integer_order(), "signed integer precision above 2^53 was lost")
 print("PASS: 25 typed native sort and window cases including fractional keys, NaN peers, nulls, infinities, signed zero and exact integers")
+
+
+-- Stream groups 10,20,NULL over three selected chunks. Both the 20 group
+-- and the NULL group cross a chunk boundary. Null partition payloads differ.
+local terra check_partitioned_window(fn: int32, tid: int32): bool
+    var c : DataChunk
+    var dt : types.DataType[3]
+    dt[0]=types.make_type(tid, 0)
+    dt[1]=types.make_type(types.INT64, 0)
+    dt[2]=types.make_type(types.INT64, 0)
+    c:init(3, &(dt[0]), 8)
+
+    var w : win.PhysicalWindow
+    w:init_partitioned(fn, 1, 0)
+    var selection : uint32[3]
+    selection[0]=5; selection[1]=1; selection[2]=7
+    var partition : int64[9]
+    partition[0]=10; partition[1]=10; partition[2]=20
+    partition[3]=20; partition[4]=20; partition[5]=99
+    partition[6]=77; partition[7]=10; partition[8]=20
+    var values : int64[9]
+    values[0]=1; values[1]=1; values[2]=1
+    values[3]=1; values[4]=2; values[5]=5
+    values[6]=5; values[7]=6; values[8]=7
+    var expected : int64[9]
+    if fn == win.WIN_ROW_NUMBER then
+        expected[0]=1; expected[1]=2; expected[2]=1
+        expected[3]=2; expected[4]=3; expected[5]=1
+        expected[6]=2; expected[7]=3; expected[8]=4
+    elseif fn == win.WIN_RANK then
+        expected[0]=1; expected[1]=1; expected[2]=1
+        expected[3]=1; expected[4]=3; expected[5]=1
+        expected[6]=1; expected[7]=3; expected[8]=4
+    else
+        expected[0]=1; expected[1]=1; expected[2]=1
+        expected[3]=1; expected[4]=2; expected[5]=1
+        expected[6]=1; expected[7]=2; expected[8]=3
+    end
+    var ok=true
+    for block_idx = 0, 3 do
+        c:reset()
+        -- An empty morsel cannot reset the window state.
+        w:execute(&c, 2)
+        for i = 0, 3 do
+            var logical = block_idx * 3 + i
+            var physical = selection[i]
+            if tid == types.DOUBLE then
+                -- Distinct fractional partition keys would alias if truncated.
+                c.columns[0]:set_f64(physical, 1.0 + [double](partition[logical]) / 100.0)
+            else
+                c.columns[0]:set_i64(physical, partition[logical])
+            end
+            if logical >= 5 then c.columns[0]:set_null(physical) end
+            c.columns[1]:set_i64(physical, values[logical])
+        end
+        c:set_selection(&(selection[0]), 3)
+        w:execute(&c, 2)
+        for i = 0, 3 do
+            if c.columns[2]:get_i64(selection[i]) ~= expected[block_idx*3+i] then ok=false end
+        end
+    end
+    c:destroy()
+    return ok
+end
+
+for _, tid in ipairs({types.INT64, types.DOUBLE}) do
+    for _, fn in ipairs({win.WIN_ROW_NUMBER, win.WIN_RANK, win.WIN_DENSE_RANK}) do
+        assert(check_partitioned_window(fn, tid),
+            "partitioned native windows failed across selected chunks, tid=" .. tid .. " fn=" .. fn)
+    end
+end
+print("PASS: six native partitioned-window cases over grouped selected chunks, fractional and NULL partition keys")
