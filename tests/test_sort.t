@@ -293,3 +293,70 @@ for _, asc in ipairs({true, false}) do
     end
 end
 print("PASS: eight native NULL order cases preserve selection order in merge and insertion paths")
+
+-- Fractional keys must not be truncated into integer peer groups.
+local terra check_fractional_sort(asc: bool): bool
+    var c : DataChunk
+    var dt : types.DataType[1]
+    dt[0] = types.make_type(types.DOUBLE, 0)
+    c:init(1, &(dt[0]), 8)
+    c.columns[0]:set_f64(0, 1.2)
+    c.columns[0]:set_f64(1, -1.7)
+    c.columns[0]:set_f64(2, 1.1)
+    c.columns[0]:set_f64(3, -1.1)
+    c.columns[0]:set_f64(4, 0.0)
+    c.columns[0]:set_f64(5, 1.2)
+    var selection : uint32[6]
+    for i = 0, 6 do selection[i] = 5 - i end
+    c:set_selection(&(selection[0]), 6)
+    var op : sort.PhysicalSort
+    op:init(8, 0, asc)
+    op:sink(&c)
+    op:execute_sort()
+    op:emit_selection(&c)
+    var expected : uint32[6]
+    if asc then
+        expected[0]=1; expected[1]=3; expected[2]=4; expected[3]=2; expected[4]=5; expected[5]=0
+    else
+        expected[0]=5; expected[1]=0; expected[2]=2; expected[3]=4; expected[4]=3; expected[5]=1
+    end
+    var ok = c.num_rows == 6
+    for i = 0, 6 do
+        if c:get_row_index(i) ~= expected[i] then ok = false end
+    end
+    op:destroy()
+    c:destroy()
+    return ok
+end
+
+local terra check_fractional_window(fn: int32): bool
+    var c : DataChunk
+    var dt : types.DataType[2]
+    dt[0] = types.make_type(types.DOUBLE, 0)
+    dt[1] = types.make_type(types.INT64, 0)
+    c:init(2, &(dt[0]), 8)
+    c.columns[0]:set_f64(0, 1.1)
+    c.columns[0]:set_f64(1, 1.9)
+    c.columns[0]:set_f64(2, 1.9)
+    c.columns[0]:set_f64(3, 2.0)
+    c.num_rows = 4
+    var w : win.PhysicalWindow
+    w:init(fn, 0)
+    w:execute(&c, 1)
+    var expected : int64[4]
+    expected[0]=1; expected[1]=2; expected[2]=2
+    if fn == win.WIN_RANK then expected[3]=4 else expected[3]=3 end
+    var ok = true
+    for i = 0, 4 do
+        if c.columns[1]:get_i64(i) ~= expected[i] then ok = false end
+    end
+    c:destroy()
+    return ok
+end
+
+local asc_ok = check_fractional_sort(true)
+local desc_ok = check_fractional_sort(false)
+local rank_ok = check_fractional_window(win.WIN_RANK)
+local dense_ok = check_fractional_window(win.WIN_DENSE_RANK)
+print("fractional sort/window controls:", asc_ok, desc_ok, rank_ok, dense_ok)
+assert(asc_ok and desc_ok and rank_ok and dense_ok, "fractional native ordering or peer groups were truncated")
